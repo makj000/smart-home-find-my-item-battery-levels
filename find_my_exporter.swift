@@ -35,6 +35,8 @@ guard AXIsProcessTrustedWithOptions(
     exit(1)
 }
 
+let previousApp = NSWorkspace.shared.frontmostApplication
+
 do {
     let appURL = URL(fileURLWithPath: "/System/Applications/FindMy.app")
     let configuration = NSWorkspace.OpenConfiguration()
@@ -56,9 +58,9 @@ do {
         throw ExportError.itemsTabNotFound
     }
     AXUIElementPerformAction(itemsTab, kAXPressAction as CFString)
-    Thread.sleep(forTimeInterval: 1.5)
+    let stableElements = waitForStableContent(window)
 
-    let records = allElements(window).map { element in
+    let records = stableElements.map { element in
         ElementRecord(
             role: stringAttribute(element, kAXRoleAttribute as String) ?? "",
             title: stringAttribute(element, kAXTitleAttribute as String),
@@ -66,12 +68,39 @@ do {
             description: stringAttribute(element, kAXDescriptionAttribute as String)
         )
     }
+    if let previousApp, previousApp.processIdentifier != runningApplication.processIdentifier {
+        previousApp.activate()
+    }
+
     let data = try JSONEncoder().encode(records)
     FileHandle.standardOutput.write(data)
     FileHandle.standardOutput.write(Data("\n".utf8))
 } catch {
     FileHandle.standardError.write(Data("Error: \(error.localizedDescription)\n".utf8))
     exit(1)
+}
+
+func waitForStableContent(
+    _ window: AXUIElement,
+    maxWait: TimeInterval = 10.0,
+    pollInterval: TimeInterval = 0.5,
+    requiredStableStreak: Int = 3
+) -> [AXUIElement] {
+    var current = allElements(window)
+    var previousCount = current.count
+    var stableStreak = 0
+    let deadline = Date().addingTimeInterval(maxWait)
+    while Date() < deadline && stableStreak < requiredStableStreak {
+        Thread.sleep(forTimeInterval: pollInterval)
+        current = allElements(window)
+        if current.count == previousCount {
+            stableStreak += 1
+        } else {
+            stableStreak = 0
+        }
+        previousCount = current.count
+    }
+    return current
 }
 
 func waitForApplication(
