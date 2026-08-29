@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import hashlib
 import json
 import os
 import re
@@ -10,7 +11,7 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timedelta
 from html import escape
 from pathlib import Path
 
@@ -20,7 +21,6 @@ APP_PATH = PROJECT_DIR / "Find My Battery.app"
 FIND_MY_APP_PATH = Path("/System/Applications/FindMy.app")
 DATABASE_PATH = PROJECT_DIR / "battery_history.sqlite3"
 REPORT_PATH = PROJECT_DIR / "battery_report.html"
-NTFY_URL_PATH = PROJECT_DIR / "ntfy_url.txt"
 THRESHOLD = 20
 NO_WINDOW_ERROR = "Find My has no accessible window"
 # Items that are fine sitting at low battery most of the time (e.g. only
@@ -212,26 +212,99 @@ def load_observations():
 
 def item_dom_id(item_name):
     normalized = re.sub(r"[^a-z0-9]+", "-", item_name.lower()).strip("-")
-    return normalized or "item"
+    digest = hashlib.sha1(item_name.encode("utf-8")).hexdigest()[:8]
+    return f"{normalized or 'item'}-{digest}"
+
+
+def item_prefix(item_name):
+    match = re.match(r"^([A-Za-z]+\d*)\b", item_name)
+    if match:
+        return match.group(1).upper()
+    return item_name
+
+
+def better_same_day_reading(existing, candidate):
+    if existing is None:
+        return candidate
+    existing_low = is_low_reading(existing[2], existing[3])
+    candidate_low = is_low_reading(candidate[2], candidate[3])
+    if candidate_low != existing_low:
+        return candidate if candidate_low else existing
+    if (candidate[2] is not None) != (existing[2] is not None):
+        return candidate if candidate[2] is not None else existing
+    if candidate[3] and not existing[3]:
+        return candidate
+    return existing
+
+
+def consolidate_by_prefix(grouped):
+    consolidated = {}
+    for readings in grouped.values():
+        for row in readings:
+            prefix = item_prefix(row[0])
+            group = consolidated.setdefault(
+                prefix,
+                {
+                    "display_name": row[0],
+                    "latest_name_date": row[1],
+                    "readings_by_date": {},
+                },
+            )
+            if row[1] >= group["latest_name_date"]:
+                group["display_name"] = row[0]
+                group["latest_name_date"] = row[1]
+            group["readings_by_date"][row[1]] = better_same_day_reading(
+                group["readings_by_date"].get(row[1]),
+                row,
+            )
+
+    return {
+        group["display_name"]: [
+            (
+                group["display_name"],
+                date,
+                row[2],
+                row[3],
+                row[4],
+            )
+            for date, row in sorted(group["readings_by_date"].items())
+        ]
+        for group in consolidated.values()
+    }
+
+
+def reading_label(percent, status):
+    if percent is not None:
+        return f"{percent}%"
+    return status or "not reported"
+
+
+def is_low_reading(percent, status):
+    return (
+        percent is not None and percent <= THRESHOLD
+    ) or (
+        status is not None and "low battery" in status.lower()
+    )
 
 
 def combined_chart_svg(grouped):
     series = {
         name: [
-            (date, percent)
-            for _, date, percent, _, _ in readings
-            if percent is not None
+            (date, percent, status)
+            for _, date, percent, status, _ in readings
         ]
         for name, readings in grouped.items()
     }
     series = {name: readings for name, readings in series.items() if readings}
     if not series:
-        return '<p class="unknown">No battery percentages are reported.</p>'
+        return '<p class="unknown">No battery readings are recorded.</p>'
 
     dates = sorted(
-        {date for readings in series.values() for date, _ in readings}
+        {date for readings in series.values() for date, _, _ in readings}
     )
-    date_indexes = {date: index for index, date in enumerate(dates)}
+    start_date = datetime.strptime(dates[0], "%Y-%m-%d").date()
+    end_date = datetime.strptime(dates[-1], "%Y-%m-%d").date()
+    total_days = max((end_date - start_date).days, 1)
     colors = [
         "#1677ff",
         "#e04b3f",
@@ -242,66 +315,196 @@ def combined_chart_svg(grouped):
         "#d6336c",
         "#5f3dc4",
     ]
-    width, height = 860, 360
-    left, top, right, bottom = 52, 24, 24, 52
+    width = 1130
+    left, top, right, bottom = 170, 30, 178, 58
+    lane_gap = 42
+    height = max(220, top + bottom + lane_gap * max(len(series) - 1, 1))
     plot_width = width - left - right
-    plot_height = height - top - bottom
 
     def x(date):
-        return left + (
-            plot_width / max(len(dates) - 1, 1)
-        ) * date_indexes[date]
+        reading_date = datetime.strptime(date, "%Y-%m-%d").date()
+        return left + plot_width * (
+            (reading_date - start_date).days / total_days
+        )
 
-    def y(percent):
-        return top + plot_height * (100 - percent) / 100
+    def y(index):
+        if len(series) == 1:
+            return top + lane_gap / 2
+        return top + index * lane_gap
+
+    def label_text(name, low_count):
+        suffix = f" ({low_count} low)" if low_count else ""
+        text = f"{name}{suffix}"
+        return text if len(text) <= 24 else f"{text[:21]}..."
+
+    def low_episodes(readings):
+        episodes = []
+        current = []
+        previous_date = None
+        for date, percent, status in readings:
+            reading_date = datetime.strptime(date, "%Y-%m-%d").date()
+            if not is_low_reading(percent, status):
+                if current:
+                    episodes.append(current)
+                current = []
+                previous_date = None
+                continue
+            if (
+                previous_date is not None
+                and reading_date != previous_date + timedelta(days=1)
+            ):
+                if current:
+                    episodes.append(current)
+                current = []
+            current.append((date, percent, status))
+            previous_date = reading_date
+        if current:
+            episodes.append(current)
+        return episodes
+
+    def low_runs(readings):
+        return [episode for episode in low_episodes(readings) if len(episode) > 1]
+
+    def cycle_summary_values(readings):
+        starts = [
+            datetime.strptime(episode[0][0], "%Y-%m-%d").date()
+            for episode in low_episodes(readings)
+        ]
+        periods = [
+            (starts[index] - starts[index - 1]).days
+            for index in range(1, len(starts))
+        ]
+        if not periods:
+            return "--", "--"
+        last = periods[-1]
+        previous = periods[:-1]
+        average = (
+            str(round(sum(previous) / len(previous)))
+            if previous
+            else "--"
+        )
+        return str(last), average
 
     grid = []
-    for percent in (0, 25, 50, 75, 100):
-        line_y = y(percent)
+    observed_dates = set(dates)
+    tick_step = max(1, total_days // 7)
+    tick_dates = []
+    tick_date = start_date
+    while tick_date <= end_date:
+        tick_dates.append(tick_date)
+        tick_date += timedelta(days=tick_step)
+    if tick_dates[-1] != end_date:
+        tick_dates.append(end_date)
+    for tick_date in tick_dates:
+        line_x = x(tick_date.isoformat())
         grid.append(
-            f'<line x1="{left}" y1="{line_y:.1f}" '
-            f'x2="{width - right}" y2="{line_y:.1f}" />'
-            f'<text x="{left - 8}" y="{line_y + 4:.1f}">'
-            f"{percent}%</text>"
+            f'<line x1="{line_x:.1f}" y1="{top - 12}" '
+            f'x2="{line_x:.1f}" y2="{height - bottom + 12}" '
+            f'class="{"observed-date" if tick_date.isoformat() in observed_dates else ""}" />'
         )
 
     lines = []
-    legend = []
     for index, (name, readings) in enumerate(sorted(series.items())):
         color = colors[index % len(colors)]
         item_id = item_dom_id(name)
-        circles = "".join(
-            f'<circle cx="{x(date):.1f}" cy="{y(percent):.1f}" r="4" '
-            f'style="fill:{color}">'
-            f"<title>{escape(name)} - {escape(date)}: {percent}%</title>"
-            f"</circle>"
-            for date, percent in readings
+        line_y = y(index)
+        low_count = sum(
+            1 for _, percent, status in readings
+            if is_low_reading(percent, status)
         )
+        last_period, average_period = cycle_summary_values(readings)
+        blobs = []
+        low_run_dates = set()
+        for run in low_runs(readings):
+            run_start_date = run[0][0]
+            run_end_date = run[-1][0]
+            low_run_dates.update(date for date, _, _ in run)
+            start_x = x(run_start_date) - 8
+            end_x = x(run_end_date) + 8
+            blobs.append(
+                f'<rect class="low-run" x="{start_x:.1f}" '
+                f'y="{line_y - 8:.1f}" width="{end_x - start_x:.1f}" '
+                f'height="16" rx="8" style="fill:{color}">'
+                f"<title>{escape(name)} - {escape(run_start_date)} to "
+                f"{escape(run_end_date)}: low battery run</title></rect>"
+            )
+        circles = []
+        for date, percent, status in readings:
+            low = is_low_reading(percent, status)
+            in_low_run = date in low_run_dates
+            if in_low_run:
+                marker_class = "low-reading in-low-run"
+                radius = 4
+                marker_style = f"fill:{color};stroke:{color}"
+            elif low:
+                marker_class = "low-reading"
+                radius = 6
+                marker_style = f"fill:{color};stroke:{color}"
+            else:
+                marker_class = "reading"
+                radius = 2.5
+                marker_style = f"fill:{color}"
+            circles.append(
+                f'<circle class="{marker_class}" '
+                f'cx="{x(date):.1f}" cy="{line_y:.1f}" r="{radius}" '
+                f'style="{marker_style}">'
+                f"<title>{escape(name)} - {escape(date)}: "
+                f"{escape(reading_label(percent, status))}</title>"
+                f"</circle>"
+            )
         lines.append(
             f'<g class="series" data-item="{escape(item_id)}">'
-            f"{circles}</g>"
-        )
-        legend.append(
-            f'<span class="item-hover" data-item="{escape(item_id)}">'
-            f'<i style="background:{color}"></i>{escape(name)}</span>'
+            f'<line class="lane" x1="{left}" y1="{line_y:.1f}" '
+            f'x2="{width - right}" y2="{line_y:.1f}" />'
+            f'<text class="item-label" x="{left - 10}" '
+            f'y="{line_y + 4:.1f}" text-anchor="end" '
+            f'style="fill:{color}">'
+            f"<title>{escape(name)}</title>"
+            f"{escape(label_text(name, low_count))}</text>"
+            f'<text class="cycle-label" x="{width - right + 48}" '
+            f'y="{line_y + 4:.1f}" text-anchor="middle">'
+            f"{escape(last_period)}</text>"
+            f'<text class="cycle-label" x="{width - right + 114}" '
+            f'y="{line_y + 4:.1f}" text-anchor="middle">'
+            f"{escape(average_period)}</text>"
+            f"{''.join(blobs)}{''.join(circles)}</g>"
         )
 
     date_labels = []
-    label_step = max(1, len(dates) // 7)
-    for index, date in enumerate(dates):
-        if index % label_step == 0 or index == len(dates) - 1:
-            date_labels.append(
-                f'<text class="date" x="{x(date):.1f}" y="{height - 18}" '
-                f'text-anchor="middle">{escape(date[5:])}</text>'
-            )
+    for tick_date in tick_dates:
+        date = tick_date.isoformat()
+        date_labels.append(
+            f'<text class="date" x="{x(date):.1f}" y="{height - 18}" '
+            f'text-anchor="middle">{escape(date[5:])}</text>'
+        )
+    hover_dates = escape(
+        json.dumps(
+            [
+                {
+                    "date": date,
+                    "x": round(x(date), 1),
+                }
+                for date in dates
+            ]
+        )
+    )
     return f"""
-    <div class="legend">{''.join(legend)}</div>
-    <svg viewBox="0 0 {width} {height}" role="img">
+    <svg class="battery-chart" viewBox="0 0 {width} {height}" role="img"
+      data-dates="{hover_dates}">
+      <text class="cycle-heading" x="{width - right + 48}" y="14"
+        text-anchor="middle">Last</text>
+      <text class="cycle-heading" x="{width - right + 114}" y="14"
+        text-anchor="middle">Avg Prev</text>
       <g class="grid">{''.join(grid)}</g>
-      <line class="threshold" x1="{left}" y1="{y(THRESHOLD):.1f}"
-        x2="{width - right}" y2="{y(THRESHOLD):.1f}" />
       {''.join(lines)}
       {''.join(date_labels)}
+      <g class="hover-date" aria-hidden="true">
+        <line x1="0" y1="{top - 12}" x2="0" y2="{height - bottom + 12}" />
+        <rect x="-42" y="{top - 30}" width="84" height="22" rx="5" />
+        <text x="0" y="{top - 15}" text-anchor="middle"></text>
+      </g>
+      <rect class="hover-capture" x="{left}" y="{top - 12}"
+        width="{plot_width}" height="{height - bottom - top + 24}" />
     </svg>
     """
 
@@ -310,6 +513,7 @@ def generate_report():
     grouped = {}
     for row in load_history():
         grouped.setdefault(row[0], []).append(row)
+    grouped = consolidate_by_prefix(grouped)
 
     latest_rows = []
     for item_name, readings in grouped.items():
@@ -363,16 +567,25 @@ h2 {{ margin: 0; }}
 .unknown {{ color: #666; }}
 svg {{ width: 100%; height: auto; }}
 .grid line {{ stroke: #e5e5e5; }}
-.grid text, .date {{ fill: #666; font-size: 12px; }}
-.threshold {{ stroke: #c00; stroke-dasharray: 5 5; }}
+.date, .item-label, .cycle-label, .cycle-heading {{ fill: #666; font-size: 12px; }}
+.cycle-heading {{ font-weight: 700; }}
+.cycle-label {{ font-variant-numeric: tabular-nums; }}
+.lane {{ stroke: #ddd; stroke-width: 1; }}
+.low-run {{ opacity: 0.82; }}
+.reading {{ stroke: #fff; stroke-width: 1.5; }}
+.low-reading {{ stroke-width: 2; }}
+.low-reading.in-low-run {{ stroke-width: 0; }}
+.hover-date {{ opacity: 0; pointer-events: none; }}
+.battery-chart.show-hover-date .hover-date {{ opacity: 1; }}
+.hover-date line {{ stroke: #111; stroke-width: 1.5; }}
+.hover-date rect {{ fill: #111; }}
+.hover-date text {{ fill: #fff; font-size: 12px; font-weight: 600; }}
+.hover-capture {{ fill: transparent; }}
 .series circle {{ transition: opacity 120ms, r 120ms; }}
 .series {{ transition: opacity 120ms; }}
 body.has-highlight .series {{ opacity: 0.14; }}
 body.has-highlight .series.highlight {{ opacity: 1; }}
 body.has-highlight .series.highlight circle {{ r: 6; }}
-.legend {{ display: flex; flex-wrap: wrap; gap: 14px; margin: 12px 0; }}
-.legend span {{ cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }}
-.legend i {{ width: 12px; height: 12px; border-radius: 50%; }}
 table {{ border-collapse: collapse; width: 100%; }}
 th, td {{ border-bottom: 1px solid #ddd; padding: 10px; text-align: left; }}
 tr.item-hover {{ cursor: pointer; }}
@@ -424,26 +637,37 @@ document.querySelectorAll(".item-hover").forEach((element) => {{
   }});
   element.addEventListener("mouseleave", clearHighlight);
 }});
+document.querySelectorAll(".battery-chart").forEach((chart) => {{
+  const dates = JSON.parse(chart.dataset.dates);
+  const hover = chart.querySelector(".hover-date");
+  const label = hover.querySelector("text");
+  function nearestDate(svgX) {{
+    return dates.reduce((best, candidate) => {{
+      return Math.abs(candidate.x - svgX) < Math.abs(best.x - svgX)
+        ? candidate
+        : best;
+    }}, dates[0]);
+  }}
+  chart.querySelector(".hover-capture").addEventListener("pointermove", (event) => {{
+    const point = chart.createSVGPoint();
+    point.x = event.clientX;
+    point.y = event.clientY;
+    const svgPoint = point.matrixTransform(chart.getScreenCTM().inverse());
+    const nearest = nearestDate(svgPoint.x);
+    hover.setAttribute("transform", `translate(${{nearest.x}} 0)`);
+    label.textContent = nearest.date;
+    chart.classList.add("show-hover-date");
+  }});
+  chart.addEventListener("pointerleave", () => {{
+    chart.classList.remove("show-hover-date");
+  }});
+}});
 </script>
 </body>
 </html>
 """,
         encoding="utf-8",
     )
-
-
-def load_ntfy_url():
-    if not NTFY_URL_PATH.exists():
-        raise RuntimeError(
-            f"Missing ntfy topic URL. Create {NTFY_URL_PATH} with "
-            "a topic URL such as https://ntfy.sh/my-topic."
-        )
-    url = NTFY_URL_PATH.read_text(encoding="utf-8").strip()
-    if not url:
-        raise RuntimeError(f"{NTFY_URL_PATH} is empty")
-    if "://" not in url:
-        url = f"https://ntfy.sh/{url}"
-    return url.rstrip("/")
 
 
 def load_env(path):
@@ -459,7 +683,10 @@ def load_env(path):
 
 def send_telegram(text):
     token = os.environ.get("BOAT_BATTERY_TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = os.environ.get("BOAT_BATTERY_TELEGRAM_CHAT_ID", "").strip()
+    chat_id = (
+        os.environ.get("BOAT_BATTERY_TELEGRAM_CHAT_ID", "").strip()
+        or os.environ.get("KMA_TELEGRAM_CHAT_ID", "").strip()
+    )
     if not token or not chat_id:
         return
     request = urllib.request.Request(
@@ -480,23 +707,11 @@ def notify(low_items):
         else f"{item['name']}: low"
         for item in low_items
     )
-    request = urllib.request.Request(
-        load_ntfy_url(),
-        data=summary.encode("utf-8"),
-        headers={
-            "Title": "Find My battery warning",
-            "Priority": "high",
-            "Tags": "warning",
-        },
-        method="POST",
-    )
-    with urllib.request.urlopen(request, timeout=15) as response:
-        if response.status >= 400:
-            raise RuntimeError(f"ntfy publish failed: HTTP {response.status}")
     send_telegram(f"Find My battery warning\n{summary}")
 
 
 def main():
+    load_env(Path.home() / ".config/kma/telegram.env")
     load_env(PROJECT_DIR / ".env")
     items = parse_items(export_find_my_ui())
     if not items:

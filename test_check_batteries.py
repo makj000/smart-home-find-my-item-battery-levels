@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+import urllib.parse
 from datetime import datetime
 from io import StringIO
 from pathlib import Path
@@ -101,6 +102,61 @@ class BatteryHistoryTest(unittest.TestCase):
                     ],
                     datetime.fromisoformat("2026-06-13T18:00:00-07:00"),
                 )
+                check_batteries.record_history(
+                    [
+                        {
+                            "name": "Keys",
+                            "battery_percent": 8,
+                            "battery_status": "Battery charge is 8 percent.",
+                            "last_seen_status": "Keys, Home, 1 day ago",
+                        }
+                    ],
+                    datetime.fromisoformat("2026-06-14T18:00:00-07:00"),
+                )
+                check_batteries.record_history(
+                    [
+                        {
+                            "name": "B3 - Old label",
+                            "battery_percent": None,
+                            "battery_status": None,
+                            "last_seen_status": "B3 - Old label, Home, now",
+                        }
+                    ],
+                    datetime.fromisoformat("2026-06-13T18:00:00-07:00"),
+                )
+                check_batteries.record_history(
+                    [
+                        {
+                            "name": "B3 - New label",
+                            "battery_percent": 55,
+                            "battery_status": "Battery charge is 55 percent.",
+                            "last_seen_status": "B3 - New label, Home, now",
+                        }
+                    ],
+                    datetime.fromisoformat("2026-06-14T18:00:00-07:00"),
+                )
+                check_batteries.record_history(
+                    [
+                        {
+                            "name": "B4",
+                            "battery_percent": None,
+                            "battery_status": None,
+                            "last_seen_status": "B4, Home, now",
+                        }
+                    ],
+                    datetime.fromisoformat("2026-06-21T18:00:00-07:00"),
+                )
+                check_batteries.record_history(
+                    [
+                        {
+                            "name": "Keys",
+                            "battery_percent": 7,
+                            "battery_status": "Battery charge is 7 percent.",
+                            "last_seen_status": "Keys, Home, now",
+                        }
+                    ],
+                    datetime.fromisoformat("2026-06-21T18:00:00-07:00"),
+                )
                 check_batteries.record_observation(
                     "Keys and Wallet became low around the same time.",
                     datetime.fromisoformat("2026-06-13T19:00:00-07:00"),
@@ -110,9 +166,31 @@ class BatteryHistoryTest(unittest.TestCase):
                 self.assertIn("Daily Battery Trends", contents)
                 self.assertIn("Keys", contents)
                 self.assertIn("9%", contents)
-                self.assertIn("Keys, Home, 3 days ago", contents)
+                self.assertIn("Keys, Home, now", contents)
                 self.assertIn("Keys and Wallet became low", contents)
-                self.assertIn('data-item="keys"', contents)
+                self.assertIn(
+                    f'data-item="{check_batteries.item_dom_id("Keys")}"',
+                    contents,
+                )
+                self.assertIn("Keys (3 low)", contents)
+                self.assertIn('class="low-run"', contents)
+                self.assertIn('class="low-reading in-low-run"', contents)
+                self.assertIn('class="lane"', contents)
+                self.assertIn('class="cycle-label"', contents)
+                self.assertIn('class="cycle-heading"', contents)
+                self.assertIn("Last", contents)
+                self.assertIn("Avg Prev", contents)
+                self.assertIn(">8</text>", contents)
+                self.assertNotIn("Last: 8d | Avg prev: --", contents)
+                self.assertIn('class="battery-chart"', contents)
+                self.assertNotIn('class="legend"', contents)
+                self.assertIn('class="item-label"', contents)
+                self.assertIn('style="fill:', contents)
+                self.assertIn('data-dates=', contents)
+                self.assertIn("show-hover-date", contents)
+                self.assertIn("nearestDate", contents)
+                self.assertIn("B3 - New label", contents)
+                self.assertNotIn("B3 - Old label", contents)
                 self.assertIn("setHighlight", contents)
                 self.assertEqual(1, contents.count("<svg"))
 
@@ -191,69 +269,53 @@ class BatteryHistoryTest(unittest.TestCase):
 
             notify.assert_not_called()
 
-    def test_notify_publishes_to_ntfy(self):
+    def test_notify_publishes_to_telegram(self):
         response = MagicMock()
         response.__enter__.return_value.status = 200
-        with tempfile.TemporaryDirectory() as directory:
-            ntfy_url = Path(directory) / "ntfy_url.txt"
-            ntfy_url.write_text("https://ntfy.sh/example-topic")
-            with (
-                patch.object(check_batteries, "NTFY_URL_PATH", ntfy_url),
-                patch.object(
-                    check_batteries.urllib.request,
-                    "urlopen",
-                    return_value=response,
-                ) as urlopen,
-            ):
-                check_batteries.notify(
-                    [
-                        {
-                            "name": "Car Keys",
-                            "battery_percent": 15,
-                            "battery_status": (
-                                "Battery charge is 15 percent."
-                            ),
-                        },
-                        {
-                            "name": "Camera Bag",
-                            "battery_percent": None,
-                            "battery_status": "Low Battery",
-                        },
-                    ]
-                )
+        with (
+            patch.dict(
+                check_batteries.os.environ,
+                {
+                    "BOAT_BATTERY_TELEGRAM_BOT_TOKEN": "test-token",
+                    "KMA_TELEGRAM_CHAT_ID": "global-chat-id",
+                },
+                clear=True,
+            ),
+            patch.object(
+                check_batteries.urllib.request,
+                "urlopen",
+                return_value=response,
+            ) as urlopen,
+        ):
+            check_batteries.notify(
+                [
+                    {
+                        "name": "Car Keys",
+                        "battery_percent": 15,
+                        "battery_status": (
+                            "Battery charge is 15 percent."
+                        ),
+                    },
+                    {
+                        "name": "Camera Bag",
+                        "battery_percent": None,
+                        "battery_status": "Low Battery",
+                    },
+                ]
+            )
 
         request = urlopen.call_args.args[0]
-        self.assertEqual("https://ntfy.sh/example-topic", request.full_url)
+        self.assertEqual(
+            "https://api.telegram.org/bottest-token/sendMessage",
+            request.full_url,
+        )
         self.assertEqual("POST", request.get_method())
+        payload = urllib.parse.parse_qs(request.data.decode("utf-8"))
+        self.assertEqual(["global-chat-id"], payload["chat_id"])
         self.assertEqual(
-            b"Car Keys: 15%, Camera Bag: low",
-            request.data,
+            ["Find My battery warning\nCar Keys: 15%, Camera Bag: low"],
+            payload["text"],
         )
-        self.assertEqual(
-            "Find My battery warning",
-            request.get_header("Title"),
-        )
-        self.assertEqual("high", request.get_header("Priority"))
-
-    def test_load_ntfy_url_accepts_topic_name(self):
-        with tempfile.TemporaryDirectory() as directory:
-            ntfy_url = Path(directory) / "ntfy_url.txt"
-            ntfy_url.write_text("example-topic\n")
-            with patch.object(check_batteries, "NTFY_URL_PATH", ntfy_url):
-                self.assertEqual(
-                    "https://ntfy.sh/example-topic",
-                    check_batteries.load_ntfy_url(),
-                )
-
-    def test_load_ntfy_url_requires_configuration(self):
-        with tempfile.TemporaryDirectory() as directory:
-            with patch.object(
-                check_batteries,
-                "NTFY_URL_PATH",
-                Path(directory) / "missing.txt",
-            ):
-                with self.assertRaisesRegex(RuntimeError, "Missing ntfy"):
-                    check_batteries.load_ntfy_url()
 
 
 if __name__ == "__main__":
