@@ -84,7 +84,7 @@ def parse_items(records):
             if (value := record.get(key))
         ]
         for text in texts:
-            if "Shared with" in text:
+            if record.get("role") == "AXStaticText" or "Shared with" in text:
                 first_line = text.splitlines()[0].strip(", ")
                 current_item = first_line.split(",", 1)[0].strip()
                 items.append(

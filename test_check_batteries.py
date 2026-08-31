@@ -83,6 +83,27 @@ class BatteryHistoryTest(unittest.TestCase):
             check_batteries.parse_items(records),
         )
 
+    def test_parse_items_unshared_item(self):
+        records = [
+            {
+                "description": "B6 - backpack, Home , Yesterday",
+                "role": "AXStaticText",
+                "value": "",
+            },
+            {"description": "Battery charge is 15 percent."},
+        ]
+        self.assertEqual(
+            [
+                {
+                    "name": "B6 - backpack",
+                    "battery_percent": 15,
+                    "battery_status": "Battery charge is 15 percent.",
+                    "last_seen_status": "B6 - backpack, Home , Yesterday",
+                },
+            ],
+            check_batteries.parse_items(records),
+        )
+
     def test_history_and_report(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "history.sqlite3"
