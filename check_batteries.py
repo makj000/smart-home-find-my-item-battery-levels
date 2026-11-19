@@ -15,6 +15,8 @@ from datetime import datetime, timedelta
 from html import escape
 from pathlib import Path
 
+import microlog_client
+
 
 PROJECT_DIR = Path(__file__).resolve().parent
 APP_PATH = PROJECT_DIR / "Find My Battery.app"
@@ -23,9 +25,29 @@ DATABASE_PATH = PROJECT_DIR / "battery_history.sqlite3"
 REPORT_PATH = PROJECT_DIR / "battery_report.html"
 THRESHOLD = 20
 NO_WINDOW_ERROR = "Find My has no accessible window"
-# Items that are fine sitting at low battery most of the time (e.g. only
-# used while traveling), so they're tracked/reported but never alerted on.
-ALERT_EXEMPT_ITEMS = {"B2", "W4 - Prius key - Echo行李 （落在北京了）"}
+STATUS_PATH = PROJECT_DIR / "item_status.json"
+# "spare" = fine to run out of power until needed; "lost" = can't be found.
+# Both are still tracked/reported but never alerted on.
+SILENT_STATUSES = {"spare", "lost"}
+VALID_STATUSES = SILENT_STATUSES | {"normal"}
+
+
+def load_item_status(path=None):
+    path = path or STATUS_PATH
+    if not path.exists():
+        return {}
+    statuses = json.loads(path.read_text(encoding="utf-8"))
+    invalid = {
+        name: status
+        for name, status in statuses.items()
+        if status not in VALID_STATUSES
+    }
+    if invalid:
+        raise RuntimeError(
+            f"Invalid status in {path.name}: {invalid}; "
+            f"use one of {sorted(VALID_STATUSES)}"
+        )
+    return statuses
 
 
 def activate_find_my(wait_seconds=3.0):
@@ -515,6 +537,7 @@ def generate_report():
         grouped.setdefault(row[0], []).append(row)
     grouped = consolidate_by_prefix(grouped)
 
+    statuses = load_item_status()
     latest_rows = []
     for item_name, readings in grouped.items():
         latest = readings[-1]
@@ -524,16 +547,21 @@ def generate_report():
             else latest[3] or "not reported"
         )
         last_seen = latest[4] or "not reported"
+        item_status = statuses.get(item_name, "normal")
         status_class = (
-            "low"
+            "unknown"
+            if item_status in SILENT_STATUSES
+            else "low"
             if latest[2] is not None and latest[2] <= THRESHOLD
             else ""
         )
+        status_label = item_status if item_status in SILENT_STATUSES else ""
         latest_rows.append(
             f"""
             <tr class="item-hover" data-item="{escape(item_dom_id(item_name))}">
               <td>{escape(item_name)}</td>
               <td class="{status_class}">{escape(level)}</td>
+              <td class="status-{status_label}">{escape(status_label)}</td>
               <td>{escape(last_seen)}</td>
             </tr>
             """
@@ -565,6 +593,8 @@ section {{ border: 1px solid #ddd; border-radius: 12px; margin: 18px 0;
 h2 {{ margin: 0; }}
 .low {{ color: #c00; }}
 .unknown {{ color: #666; }}
+.status-spare {{ color: #666; font-weight: 600; }}
+.status-lost {{ color: #666; font-weight: 600; }}
 svg {{ width: 100%; height: auto; }}
 .grid line {{ stroke: #e5e5e5; }}
 .date, .item-label, .cycle-label, .cycle-heading {{ fill: #666; font-size: 12px; }}
@@ -605,7 +635,7 @@ tr.item-hover.highlight {{ background: #fff4cc; }}
   <h2>Latest Readings</h2>
   <table>
     <thead>
-      <tr><th>Item</th><th>Battery</th><th>Find My item text</th></tr>
+      <tr><th>Item</th><th>Battery</th><th>Status</th><th>Find My item text</th></tr>
     </thead>
     <tbody>{''.join(latest_rows)}</tbody>
   </table>
@@ -670,7 +700,7 @@ document.querySelectorAll(".battery-chart").forEach((chart) => {{
     )
 
 
-def load_env(path):
+def load_env(path, override=False):
     if not path.exists():
         return
     for raw_line in path.read_text(encoding="utf-8").splitlines():
@@ -678,7 +708,10 @@ def load_env(path):
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+        key = key.strip()
+        value = value.strip().strip("\"'")
+        if override or key not in os.environ:
+            os.environ[key] = value
 
 
 def send_telegram(text):
@@ -712,7 +745,8 @@ def notify(low_items):
 
 def main():
     load_env(Path.home() / ".config/kma/telegram.env")
-    load_env(PROJECT_DIR / ".env")
+    load_env(Path.home() / ".config/kma/microlog.env")
+    load_env(PROJECT_DIR / ".env", override=True)
     items = parse_items(export_find_my_ui())
     if not items:
         raise RuntimeError("No Find My Items were found")
@@ -720,6 +754,7 @@ def main():
     record_history(items)
     generate_report()
 
+    statuses = load_item_status()
     low_items = []
     for item in items:
         level = (
@@ -728,7 +763,7 @@ def main():
             else item["battery_status"] or "not reported"
         )
         print(f"{item['name']}: {level}")
-        if item["name"] in ALERT_EXEMPT_ITEMS:
+        if statuses.get(item["name"]) in SILENT_STATUSES:
             continue
         if (
             item["battery_percent"] is not None
@@ -743,16 +778,53 @@ def main():
     if low_items:
         try:
             notify(low_items)
+            alert_status = "sent"
         except Exception as error:
             print(f"Warning: battery alert failed: {error}", file=sys.stderr)
+            alert_status = "failed"
     else:
         print(f"No batteries are at or below {THRESHOLD}%.")
+        alert_status = "not_needed"
     print(f"Report: {REPORT_PATH}")
+
+    return {
+        "alert_status": alert_status,
+        "item_count": len(items),
+        "low_count": len(low_items),
+        "report_status": "ok",
+    }
+
+
+def run():
+    started = time.monotonic()
+    try:
+        summary = main()
+    except Exception as error:
+        microlog_client.emit_event(
+            "find-my-battery",
+            "ERROR",
+            "battery_check_failed",
+            {
+                "duration_ms": int((time.monotonic() - started) * 1000),
+                "error_type": type(error).__name__,
+            },
+        )
+        raise
+
+    microlog_client.emit_event(
+        "find-my-battery",
+        "WARNING" if summary["alert_status"] == "failed" else "INFO",
+        "battery_check_completed",
+        {
+            "duration_ms": int((time.monotonic() - started) * 1000),
+            **summary,
+        },
+    )
 
 
 if __name__ == "__main__":
     try:
-        main()
+        run()
     except Exception as error:
         print(f"Error: {error}", file=sys.stderr)
         sys.exit(1)

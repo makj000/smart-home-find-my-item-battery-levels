@@ -104,6 +104,40 @@ class BatteryHistoryTest(unittest.TestCase):
             check_batteries.parse_items(records),
         )
 
+    def test_report_shows_spare_and_lost_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "history.sqlite3"
+            report = Path(directory) / "report.html"
+            with (
+                patch.object(check_batteries, "DATABASE_PATH", database),
+                patch.object(check_batteries, "REPORT_PATH", report),
+                patch.object(
+                    check_batteries,
+                    "load_item_status",
+                    return_value={"Keys": "spare", "Bag": "lost"},
+                ),
+            ):
+                check_batteries.record_history(
+                    [
+                        {
+                            "name": name,
+                            "battery_percent": 5,
+                            "battery_status": "Battery charge is 5 percent.",
+                            "last_seen_status": f"{name}, Home, now",
+                        }
+                        for name in ("Keys", "Bag", "Wallet")
+                    ],
+                    datetime.fromisoformat("2026-06-13T18:00:00-07:00"),
+                )
+                check_batteries.generate_report()
+
+            html = report.read_text(encoding="utf-8")
+            self.assertIn('<td class="status-spare">spare</td>', html)
+            self.assertIn('<td class="status-lost">lost</td>', html)
+            self.assertEqual(html.count('<td class="status-">'), 1)
+            self.assertEqual(html.count('<td class="unknown">5%</td>'), 2)
+            self.assertIn('<td class="low">5%</td>', html)
+
     def test_history_and_report(self):
         with tempfile.TemporaryDirectory() as directory:
             database = Path(directory) / "history.sqlite3"
@@ -275,7 +309,11 @@ class BatteryHistoryTest(unittest.TestCase):
                 patch.object(check_batteries, "DATABASE_PATH", database),
                 patch.object(check_batteries, "REPORT_PATH", report),
                 patch.object(check_batteries, "load_env"),
-                patch.object(check_batteries, "ALERT_EXEMPT_ITEMS", {"B2"}),
+                patch.object(
+                    check_batteries,
+                    "load_item_status",
+                    return_value={"B2": "spare"},
+                ),
                 patch.object(
                     check_batteries,
                     "export_find_my_ui",
@@ -289,6 +327,45 @@ class BatteryHistoryTest(unittest.TestCase):
                 check_batteries.main()
 
             notify.assert_not_called()
+
+    def test_main_skips_alert_for_lost_item(self):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "history.sqlite3"
+            report = Path(directory) / "report.html"
+            with (
+                patch.object(check_batteries, "DATABASE_PATH", database),
+                patch.object(check_batteries, "REPORT_PATH", report),
+                patch.object(check_batteries, "load_env"),
+                patch.object(
+                    check_batteries,
+                    "load_item_status",
+                    return_value={"B2": "lost"},
+                ),
+                patch.object(
+                    check_batteries,
+                    "export_find_my_ui",
+                    return_value=[
+                        {"description": "B2\nShared with Family Member"},
+                        {"description": "Battery charge is 5 percent."},
+                    ],
+                ),
+                patch.object(check_batteries, "notify") as notify,
+            ):
+                check_batteries.main()
+
+            notify.assert_not_called()
+
+    def test_load_item_status_rejects_unknown_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "item_status.json"
+            path.write_text('{"B2": "lsot"}', encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                check_batteries.load_item_status(path)
+
+    def test_load_item_status_missing_file_is_empty(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "item_status.json"
+            self.assertEqual(check_batteries.load_item_status(path), {})
 
     def test_notify_publishes_to_telegram(self):
         response = MagicMock()
