@@ -1,10 +1,43 @@
-# Find My Battery Monitor Design
+# Battery Check Design
 
 The daily launchd job runs `run.sh`, which executes `check_batteries.py`. The stable,
 permission-bearing app exports Find My accessibility data; Python parses it, records one
 reading per item per day, regenerates the report, and sends low-battery notifications.
 
 每日 launchd 任务运行 `run.sh`，由它执行 `check_batteries.py`。具有稳定权限的应用导出 Find My 辅助功能数据；Python 负责解析、每天为每个物品记录一条读数、重新生成报告，并发送低电量通知。
+
+The same run reads every Sonoff SNZB door sensor on the eWeLink account through its
+device-list API (discovered by product model, so newly added sensors are picked up
+automatically; the bridge is ignored), records their battery percentages in the same
+SQLite history, and includes them in the report. A sensor at or below 20% or offline
+triggers the existing Telegram channel. If the eWeLink read fails, the error is logged,
+a Telegram alert is sent, and the Find My readings are still recorded.
+
+同一次运行会通过 eWeLink 设备列表 API 读取账号下所有 Sonoff SNZB 门传感器（按产品型号自动发现，新增传感器会自动纳入，网桥会被忽略），将其电量百分比存入同一个 SQLite 历史库，并显示在报告中。传感器电量不高于 20% 或离线时，会通过现有 Telegram 渠道提醒。如果读取 eWeLink 失败，会记录错误并发送 Telegram 提醒，Find My 的读数仍会照常记录。
+
+## eWeLink credentials and cost
+
+The eWeLink developer app ID and secret live in `~/.config/kma/ewelink.env` (mode 600),
+shared with the Smart Home Dashboard and Door Latch projects. The one-time OAuth sign-in stores the access and refresh tokens in
+`~/.config/kma/ewelink-oauth.json` with mode 600. The daily job refreshes the token
+before expiry. This gives Battery Check read access to the eWeLink device list;
+no device-control API is used.
+
+eWeLink 开发者应用 ID 和密钥保存在 `~/.config/kma/ewelink.env`（权限 600），与 Smart Home Dashboard 和 Door Latch 项目共用。一次性 OAuth 登录会将访问令牌和刷新令牌以 600 权限保存在 `~/.config/kma/ewelink-oauth.json`。每日任务会在令牌到期前刷新。Battery Check 因此能够读取 eWeLink 设备列表，但不调用设备控制 API。
+
+Each daily run makes one device-list request for both sensors; token refresh adds an
+occasional request. Time grows with the number of returned devices, and SQLite keeps
+one reading per sensor per day. At roughly 30 list requests per month, the expected
+incremental charge is $0 under the eWeLink developer free allowance of 50,000 calls
+per month; there is no new scheduler or AWS resource.
+
+每天运行时会用一次设备列表请求读取两个传感器；偶尔刷新令牌会增加一次请求。耗时随返回的设备数量增长，SQLite 为每个传感器每天保留一条读数。每月约 30 次列表请求，处于 eWeLink 开发者每月 50,000 次的免费额度内，预计新增费用为 0 美元；不会新增调度器或 AWS 资源。
+
+## Report contents
+
+`battery_report.html` opens with a "Low Battery Now" table (items whose latest reading is at or below the threshold or says low battery; `spare` and `lost` items are left out), followed by the daily trend chart, the latest readings and the observations. Only items that were in the newest check appear anywhere in the report: an item that has left the Find My list drops out of the report from the next check on, while its history stays in the database. The smart-home dashboard embeds this file.
+
+`battery_report.html` 以"当前低电量"表开头（最新读数不高于阈值或提示低电量的物品；`spare` 和 `lost` 状态的物品不列入），随后是每日趋势图、最新读数和观察记录。只有出现在最新一次检查中的物品才会出现在报告里：已经从 Find My 列表中移除的物品，从下一次检查起就不再出现在报告中，其历史仍保留在数据库里。smart-home dashboard 会嵌入这个文件。
 
 ## Microlog telemetry
 

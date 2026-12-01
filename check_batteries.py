@@ -16,6 +16,7 @@ from html import escape
 from pathlib import Path
 
 import microlog_client
+import ewelink_battery
 
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -239,6 +240,8 @@ def item_dom_id(item_name):
 
 
 def item_prefix(item_name):
+    if ewelink_battery.is_sensor_name(item_name):
+        return item_name
     match = re.match(r"^([A-Za-z]+\d*)\b", item_name)
     if match:
         return match.group(1).upper()
@@ -533,11 +536,20 @@ def combined_chart_svg(grouped):
 
 def generate_report():
     grouped = {}
-    for row in load_history():
+    history = load_history()
+    for row in history:
         grouped.setdefault(row[0], []).append(row)
     grouped = consolidate_by_prefix(grouped)
+    # An item that was not in the newest check is gone from Find My, so drop it from the report.
+    newest_date = max((row[1] for row in history), default=None)
+    grouped = {
+        name: readings
+        for name, readings in grouped.items()
+        if readings[-1][1] == newest_date
+    }
 
     statuses = load_item_status()
+    low_rows = []
     latest_rows = []
     for item_name, readings in grouped.items():
         latest = readings[-1]
@@ -556,6 +568,16 @@ def generate_report():
             else ""
         )
         status_label = item_status if item_status in SILENT_STATUSES else ""
+        if item_status not in SILENT_STATUSES and is_low_reading(latest[2], latest[3]):
+            low_rows.append(
+                f"""
+            <tr class="item-hover" data-item="{escape(item_dom_id(item_name))}">
+              <td>{escape(item_name)}</td>
+              <td class="low">{escape(level)}</td>
+              <td>{escape(last_seen)}</td>
+            </tr>
+            """
+            )
         latest_rows.append(
             f"""
             <tr class="item-hover" data-item="{escape(item_dom_id(item_name))}">
@@ -576,6 +598,13 @@ def generate_report():
         for observed_at, note in load_observations()
     ]
 
+    low_table = (
+        "<table><thead><tr><th>Item</th><th>Battery</th>"
+        "<th>Item detail</th></tr></thead>"
+        f"<tbody>{''.join(low_rows)}</tbody></table>"
+        if low_rows
+        else "<p>No low batteries.</p>"
+    )
     generated = datetime.now().astimezone().strftime("%Y-%m-%d %I:%M %p %Z")
     REPORT_PATH.write_text(
         f"""<!doctype html>
@@ -583,7 +612,7 @@ def generate_report():
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Find My Battery History</title>
+<title>Battery Check History</title>
 <style>
 body {{ font: 16px -apple-system, sans-serif; margin: 32px auto;
   max-width: 900px; padding: 0 20px; color: #1d1d1f; }}
@@ -618,15 +647,26 @@ body.has-highlight .series.highlight {{ opacity: 1; }}
 body.has-highlight .series.highlight circle {{ r: 6; }}
 table {{ border-collapse: collapse; width: 100%; }}
 th, td {{ border-bottom: 1px solid #ddd; padding: 10px; text-align: left; }}
+@media (max-width: 600px) {{
+  body {{ margin: 10px auto; padding: 0 8px; font-size: 14px; }}
+  h1 {{ font-size: 1.3rem; }}
+  section {{ margin: 10px 0; padding: 10px; }}
+  .battery-chart {{ max-width: 100%; height: auto; }}
+  th, td {{ padding: 5px 6px; font-size: 13px; overflow-wrap: anywhere; }}
+}}
 tr.item-hover {{ cursor: pointer; }}
 tr.item-hover.highlight {{ background: #fff4cc; }}
 </style>
 </head>
 <body>
 <header>
-  <h1>Find My Battery History</h1>
+  <h1>Battery Check History</h1>
   <p>Generated {escape(generated)}. Low threshold: {THRESHOLD}%.</p>
 </header>
+<section>
+  <h2>Low Battery Now</h2>
+  {low_table}
+</section>
 <section>
   <h2>Daily Battery Trends</h2>
   {combined_chart_svg(grouped)}
@@ -635,7 +675,7 @@ tr.item-hover.highlight {{ background: #fff4cc; }}
   <h2>Latest Readings</h2>
   <table>
     <thead>
-      <tr><th>Item</th><th>Battery</th><th>Status</th><th>Find My item text</th></tr>
+      <tr><th>Item</th><th>Battery</th><th>Status</th><th>Item detail</th></tr>
     </thead>
     <tbody>{''.join(latest_rows)}</tbody>
   </table>
@@ -740,16 +780,41 @@ def notify(low_items):
         else f"{item['name']}: low"
         for item in low_items
     )
-    send_telegram(f"Find My battery warning\n{summary}")
+    send_telegram(f"Battery Check warning\n{summary}")
+
+
+def sensor_items(readings):
+    return [
+        {
+            "name": reading["name"],
+            "battery_percent": reading["battery_percent"],
+            "battery_status": None,
+            "last_seen_status": "online" if reading["online"] else "offline",
+            "is_sensor": True,
+        }
+        for reading in readings
+    ]
 
 
 def main():
     load_env(Path.home() / ".config/kma/telegram.env")
     load_env(Path.home() / ".config/kma/microlog.env")
     load_env(PROJECT_DIR / ".env", override=True)
-    items = parse_items(export_find_my_ui())
-    if not items:
+    find_my_items = parse_items(export_find_my_ui())
+    if not find_my_items:
         raise RuntimeError("No Find My Items were found")
+    sensor_status = "ok"
+    try:
+        sensors = sensor_items(ewelink_battery.read_sensors())
+    except Exception as error:
+        print(f"Warning: eWeLink sensors unavailable: {error}", file=sys.stderr)
+        sensors = []
+        sensor_status = "failed"
+        try:
+            send_telegram(f"Battery Check sensor read failed: {type(error).__name__}")
+        except Exception as alert_error:
+            print(f"Warning: sensor failure alert failed: {alert_error}", file=sys.stderr)
+    items = find_my_items + sensors
 
     record_history(items)
     generate_report()
@@ -775,9 +840,17 @@ def main():
         ):
             low_items.append(item)
 
-    if low_items:
+    offline_sensors = [
+        item["name"] for item in items
+        if item.get("is_sensor") and item["last_seen_status"] == "offline"
+    ]
+
+    if low_items or offline_sensors:
         try:
-            notify(low_items)
+            if low_items:
+                notify(low_items)
+            if offline_sensors:
+                send_telegram("Battery Check sensor offline\n" + ", ".join(offline_sensors))
             alert_status = "sent"
         except Exception as error:
             print(f"Warning: battery alert failed: {error}", file=sys.stderr)
@@ -792,6 +865,7 @@ def main():
         "item_count": len(items),
         "low_count": len(low_items),
         "report_status": "ok",
+        "sensor_status": sensor_status,
     }
 
 
@@ -800,6 +874,10 @@ def run():
     try:
         summary = main()
     except Exception as error:
+        try:
+            send_telegram(f"Battery Check failed: {type(error).__name__}")
+        except Exception as alert_error:
+            print(f"Warning: failure alert failed: {alert_error}", file=sys.stderr)
         microlog_client.emit_event(
             "find-my-battery",
             "ERROR",
