@@ -44,7 +44,9 @@ implementation.
   `~/.config/kma/ewelink-oauth.json`. Re-authorize with
   `/usr/bin/python3 ewelink_battery.py --authorize`.
 - Notifications are sent through Telegram, using the global chat ID from
-  `~/.config/kma/telegram.env` and the bot token from the ignored project `.env`.
+  `~/.config/kma/telegram.env` and the bot token `BATTERY_LEVEL_TELEGRAM_BOT_TOKEN`
+  (bot "Battery Level") from the ignored project `.env`. A missing token or chat ID
+  raises an error instead of silently skipping the alert.
 - `battery_history.sqlite3` stores daily history.
 - `battery_report.html` is the generated trend report.
 - `install-launch-agent.sh` generates and installs the daily 12:00 PM schedule.

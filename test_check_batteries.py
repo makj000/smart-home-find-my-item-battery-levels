@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import json
 import unittest
@@ -585,10 +586,31 @@ class BatteryHistoryTest(unittest.TestCase):
             patch.object(check_batteries.ewelink_battery, "read_sensors", side_effect=RuntimeError("b")),
             patch.object(check_batteries, "send_telegram"),
             patch.object(check_batteries, "record_history") as record,
+            patch.object(check_batteries, "generate_report") as report,
         ):
             with self.assertRaisesRegex(RuntimeError, "Find My: RuntimeError: a"):
                 check_batteries.main()
-        record.assert_not_called()
+        failures = {"Find My": "RuntimeError: a", "eWeLink": "RuntimeError: b"}
+        record.assert_called_once_with([], failures=failures)
+        report.assert_called_once_with(failures)
+
+    def test_main_still_records_when_telegram_is_not_configured(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch.object(check_batteries, "DATABASE_PATH", Path(directory) / "h.sqlite3"),
+                patch.object(check_batteries, "REPORT_PATH", Path(directory) / "report.html"),
+                patch.object(check_batteries, "load_env"),
+                patch.dict(check_batteries.os.environ, {}, clear=True),
+                patch.object(check_batteries, "read_find_my_items", return_value=[
+                    {"name": "Car Keys", "battery_percent": 10,
+                     "battery_status": None, "last_seen_status": "Home"},
+                ]),
+                patch.object(check_batteries.ewelink_battery, "read_sensors", return_value=[]),
+            ):
+                result = check_batteries.main()
+                names = [row[0] for row in check_batteries.load_history()]
+        self.assertEqual(["Car Keys"], names)
+        self.assertEqual("failed", result["alert_status"])
 
     def test_report_keeps_failed_source_items_as_stale(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -612,6 +634,31 @@ class BatteryHistoryTest(unittest.TestCase):
             self.assertIn("eWeLink read failed: RuntimeError: boom", html)
             self.assertNotIn("Old door SNZB-04PR2 9", html)
 
+    def test_send_telegram_fails_loudly_without_token(self):
+        with patch.dict(
+            check_batteries.os.environ, {"KMA_TELEGRAM_CHAT_ID": "global-chat-id"}, clear=True
+        ):
+            with self.assertRaisesRegex(RuntimeError, "not configured"):
+                check_batteries.send_telegram("hello")
+
+    def test_record_history_stores_source_and_clears_fixed_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db = Path(directory) / "h.sqlite3"
+            sensor = {"name": "Family room SNZB-04PR2 1", "battery_percent": 90,
+                      "battery_status": None, "last_seen_status": "online"}
+            day = datetime(2026, 12, 2, 12)
+            with patch.object(check_batteries, "DATABASE_PATH", db):
+                check_batteries.record_history([], day, {"eWeLink": "RuntimeError: x"})
+                with sqlite3.connect(db) as connection:
+                    failures = connection.execute("SELECT * FROM source_failures").fetchall()
+                check_batteries.record_history([sensor], day)
+                with sqlite3.connect(db) as connection:
+                    remaining = connection.execute("SELECT * FROM source_failures").fetchall()
+                    sources = connection.execute("SELECT source FROM battery_readings").fetchall()
+            self.assertEqual([("2026-12-02", "eWeLink", "RuntimeError: x")], failures)
+            self.assertEqual([], remaining)
+            self.assertEqual([("eWeLink",)], sources)
+
     def test_notify_publishes_to_telegram(self):
         response = MagicMock()
         response.__enter__.return_value.status = 200
@@ -619,7 +666,7 @@ class BatteryHistoryTest(unittest.TestCase):
             patch.dict(
                 check_batteries.os.environ,
                 {
-                    "BOAT_BATTERY_TELEGRAM_BOT_TOKEN": "test-token",
+                    "BATTERY_LEVEL_TELEGRAM_BOT_TOKEN": "test-token",
                     "KMA_TELEGRAM_CHAT_ID": "global-chat-id",
                 },
                 clear=True,

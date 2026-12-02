@@ -158,6 +158,23 @@ def ensure_schema(connection):
         connection.execute(
             "ALTER TABLE battery_readings ADD COLUMN last_seen_status TEXT"
         )
+    if "source" not in columns:
+        connection.execute("ALTER TABLE battery_readings ADD COLUMN source TEXT")
+        connection.execute(
+            "UPDATE battery_readings SET source = CASE WHEN upper(item_name) LIKE ? "
+            "THEN ? ELSE ? END",
+            (f"%{ewelink_battery.SENSOR_MODEL_PREFIX}%", SENSOR_SOURCE, FIND_MY_SOURCE),
+        )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS source_failures (
+            reading_date TEXT NOT NULL,
+            source TEXT NOT NULL,
+            error TEXT NOT NULL,
+            PRIMARY KEY (reading_date, source)
+        )
+        """
+    )
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS battery_observations (
@@ -169,10 +186,23 @@ def ensure_schema(connection):
     )
 
 
-def record_history(items, checked_at=None):
+def record_history(items, checked_at=None, failures=None):
     checked_at = checked_at or datetime.now().astimezone()
+    reading_date = checked_at.date().isoformat()
+    failures = failures or {}
     with sqlite3.connect(DATABASE_PATH) as connection:
         ensure_schema(connection)
+        for source in (FIND_MY_SOURCE, SENSOR_SOURCE):
+            if source in failures:
+                connection.execute(
+                    "INSERT OR REPLACE INTO source_failures VALUES (?, ?, ?)",
+                    (reading_date, source, failures[source]),
+                )
+            else:
+                connection.execute(
+                    "DELETE FROM source_failures WHERE reading_date = ? AND source = ?",
+                    (reading_date, source),
+                )
         for item in items:
             connection.execute(
                 """
@@ -182,21 +212,24 @@ def record_history(items, checked_at=None):
                     reading_date,
                     battery_percent,
                     battery_status,
-                    last_seen_status
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                    last_seen_status,
+                    source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(item_name, reading_date) DO UPDATE SET
                     checked_at = excluded.checked_at,
                     battery_percent = excluded.battery_percent,
                     battery_status = excluded.battery_status,
-                    last_seen_status = excluded.last_seen_status
+                    last_seen_status = excluded.last_seen_status,
+                    source = excluded.source
                 """,
                 (
                     item["name"],
                     checked_at.isoformat(timespec="seconds"),
-                    checked_at.date().isoformat(),
+                    reading_date,
                     item["battery_percent"],
                     item["battery_status"],
                     item.get("last_seen_status"),
+                    item_source(item["name"]),
                 ),
             )
 
@@ -787,13 +820,10 @@ def load_env(path, override=False):
 
 
 def send_telegram(text):
-    token = os.environ.get("BOAT_BATTERY_TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = (
-        os.environ.get("BOAT_BATTERY_TELEGRAM_CHAT_ID", "").strip()
-        or os.environ.get("KMA_TELEGRAM_CHAT_ID", "").strip()
-    )
+    token = os.environ.get("BATTERY_LEVEL_TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("KMA_TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id:
-        return
+        raise RuntimeError("Telegram bot token or chat ID is not configured")
     request = urllib.request.Request(
         f"https://api.telegram.org/bot{token}/sendMessage",
         data=urllib.parse.urlencode({"chat_id": chat_id, "text": text}).encode("utf-8"),
@@ -855,10 +885,12 @@ def main():
         SENSOR_SOURCE, lambda: sensor_items(ewelink_battery.read_sensors()), failures
     )
     if len(failures) == 2:
+        record_history([], failures=failures)
+        generate_report(failures)
         raise RuntimeError("; ".join(f"{s}: {m}" for s, m in failures.items()))
     items = find_my_items + sensors
 
-    record_history(items)
+    record_history(items, failures=failures)
     generate_report(failures)
 
     statuses = load_item_status()

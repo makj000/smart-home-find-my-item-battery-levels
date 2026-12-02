@@ -15,13 +15,13 @@ triggers the existing Telegram channel.
 Find My and eWeLink are read independently. If one source fails, its error (type and
 message) is logged and sent to Telegram, the other source is still recorded, and the
 report shows a red failure line for the failed source. The run fails with exit status 1
-only when both sources fail. The Find My read retries up to three times, waiting longer
+only when both sources fail; both failures are still recorded and the report regenerated first. The Find My read retries up to three times, waiting longer
 each time, when the exporter finds no window, returns no or invalid JSON, or the list has no items
 yet (a freshly launched Find My can be slow to load its list).
 
 同一次运行会通过 eWeLink 设备列表 API 读取账号下所有 Sonoff SNZB 门传感器（按产品型号自动发现，新增传感器会自动纳入，网桥会被忽略），将其电量百分比存入同一个 SQLite 历史库，并显示在报告中。传感器电量不高于 20% 或离线时，会通过现有 Telegram 渠道提醒。
 
-Find My 和 eWeLink 两个数据源独立读取。任一数据源失败时，其错误（类型和原文）会记录到日志并发送到 Telegram，另一个数据源仍照常记录，报告中会为失败的数据源显示一行红色失败提示。只有两个数据源都失败时，任务才以退出码 1 失败。当导出程序找不到窗口、没有返回 JSON 或 JSON 无效，或列表中还没有物品时（刚启动的 Find My 加载列表可能较慢），Find My 读取最多重试三次，每次等待更久。
+Find My 和 eWeLink 两个数据源独立读取。任一数据源失败时，其错误（类型和原文）会记录到日志并发送到 Telegram，另一个数据源仍照常记录，报告中会为失败的数据源显示一行红色失败提示。只有两个数据源都失败时，任务才以退出码 1 失败；失败前仍会先记录两个失败并重新生成报告。当导出程序找不到窗口、没有返回 JSON 或 JSON 无效，或列表中还没有物品时（刚启动的 Find My 加载列表可能较慢），Find My 读取最多重试三次，每次等待更久。
 
 ## eWeLink credentials and cost
 
@@ -49,6 +49,15 @@ per month; there is no new scheduler or AWS resource.
 
 `battery_report.html` 以"当前低电量"表开头（最新读数不高于阈值或提示低电量的物品；`spare` 和 `lost` 状态的物品不列入），随后是每日趋势图、最新读数和观察记录。只有出现在最新一次检查中的物品才会出现在报告里：已经从数据源中移除的物品，从下一次检查起就不再出现在报告中，其历史仍保留在数据库里。例外是在最新一次检查中读取失败的数据源：该数据源最近一次成功读取中出现的物品仍保留在报告中并显示最后一次读数，标注为"stale, last read <日期>"，上方有一行红色失败提示，写明数据源和错误。smart-home dashboard 会嵌入这个文件。
 
+## History schema
+
+Each reading row stores its `source` (`Find My` or `eWeLink`). The `source_failures` table
+keeps one row per day per failed source with its error text; a successful rerun that day
+removes it. The smart-home dashboard reads both from the pushed database so that its
+counts match the report on a day a source fails.
+
+每条读数都记录其 `source`（`Find My` 或 `eWeLink`）。`source_failures` 表为每个失败的数据源每天保存一行及其错误原文；当天重跑成功后会删除该行。smart-home dashboard 从推送过来的数据库读取这两项，使数据源失败当天的计数与报告一致。
+
 ## Microlog telemetry
 
 Each run sends one sanitized outcome event directly to the Microlog REST API through
@@ -65,6 +74,13 @@ retry. A telemetry failure is printed locally and never changes the battery job 
 primary job failure is reported and then preserved as exit status 1.
 
 客户端会同步执行一次 `POST /logs/write`，超时五秒且不重试。遥测失败只在本地打印，绝不会改变电池任务的结果。主任务失败时会上报异常类型，并继续保留退出码 1。
+
+Telegram alerts use the "Battery Level" bot: its token is `BATTERY_LEVEL_TELEGRAM_BOT_TOKEN`
+in the ignored project `.env`, and the chat is always the global `KMA_TELEGRAM_CHAT_ID` from
+`~/.config/kma/telegram.env`. A missing token or chat ID raises an error, which is logged,
+instead of silently skipping the alert.
+
+Telegram 提醒使用 "Battery Level" bot：其 token 是被忽略的项目 `.env` 中的 `BATTERY_LEVEL_TELEGRAM_BOT_TOKEN`，聊天始终使用 `~/.config/kma/telegram.env` 中的全局 `KMA_TELEGRAM_CHAT_ID`。缺少 token 或 chat ID 时会抛出错误并记录日志，而不是悄悄跳过提醒。
 
 The job loads Telegram settings, then the gydd.com credential from
 `~/.config/kma/microlog.env`, then the ignored project `.env`. Project values explicitly
