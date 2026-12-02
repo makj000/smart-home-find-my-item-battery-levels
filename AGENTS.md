@@ -1,7 +1,7 @@
 # Find My Battery Monitor
 
 Maintain a local macOS application that checks battery levels for Items in
-Apple's Find My app.
+Apple's Find My app and for the Sonoff SNZB door sensors on the eWeLink account.
 
 ## Goal
 
@@ -18,13 +18,19 @@ implementation.
 1. Run once daily at 12:00 PM local time when the Mac is running.
 2. Open Find My and select the Items tab.
 3. Read item names and battery information through macOS Accessibility APIs.
-4. Report all detected battery levels.
-5. Send an ntfy notification when a battery is at or below 20%, or Find My
-   explicitly reports a low-battery status.
-6. Repeat the low-battery notification during every daily check while the Item
+4. Read every SNZB door sensor's battery and online state from the eWeLink
+   cloud device-list API. Sensors are discovered by product model, so new
+   sensors are monitored automatically.
+5. Report all detected battery levels.
+6. Send a Telegram notification when a battery is at or below 20%, Find My
+   explicitly reports a low-battery status, or a sensor is offline.
+7. Repeat the low-battery notification during every daily check while the Item
    remains low. Do not suppress repeated alerts across days.
-7. Store one reading per item per day in SQLite.
-8. Generate a self-contained HTML report showing battery changes over time.
+8. Store one reading per item per day in SQLite.
+9. Generate a self-contained HTML report showing battery changes over time.
+10. Read Find My and eWeLink independently. A failure in one is logged, sent
+    to Telegram with its error message, and shown as a failure line in the
+    report; the other source is still recorded.
 
 ## Architecture
 
@@ -33,8 +39,12 @@ implementation.
 - `find_my_exporter.swift` exports accessible Find My UI elements as JSON.
 - `check_batteries.py` parses the JSON, records history, sends notifications,
   and generates the report.
-- Notifications are published to the ntfy topic configured in ignored local
-  file `ntfy_url.txt`.
+- `ewelink_battery.py` reads the door sensors from the eWeLink cloud. The app
+  credential is in `~/.config/kma/ewelink.env`; the OAuth token is in
+  `~/.config/kma/ewelink-oauth.json`. Re-authorize with
+  `/usr/bin/python3 ewelink_battery.py --authorize`.
+- Notifications are sent through Telegram, using the global chat ID from
+  `~/.config/kma/telegram.env` and the bot token from the ignored project `.env`.
 - `battery_history.sqlite3` stores daily history.
 - `battery_report.html` is the generated trend report.
 - `install-launch-agent.sh` generates and installs the daily 12:00 PM schedule.
@@ -71,6 +81,6 @@ Run:
 Confirm:
 
 - The command exits successfully.
-- `logs/error.log` is empty after a scheduled run.
+- `logs/error.log` gets no new lines after a scheduled run.
 - `battery_history.sqlite3` contains today's readings.
 - `battery_report.html` displays the latest values and daily trend charts.

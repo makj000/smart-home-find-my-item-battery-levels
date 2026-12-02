@@ -1,4 +1,3 @@
-import json
 import tempfile
 import json
 import unittest
@@ -24,16 +23,31 @@ class BatteryHistoryTest(unittest.TestCase):
                 ],
             ),
         ):
-            records = check_batteries.export_find_my_ui(
+            items = check_batteries.read_find_my_items(
                 attempts=2,
                 wait_seconds=0,
             )
 
-        self.assertEqual(
-            [{"description": "Car Keys\nShared with Family Member"}],
-            records,
-        )
+        self.assertEqual(["Car Keys"], [item["name"] for item in items])
         self.assertEqual(2, activate.call_count)
+
+    def test_read_find_my_items_retries_empty_list(self):
+        with (
+            patch.object(check_batteries, "activate_find_my") as activate,
+            patch.object(
+                check_batteries,
+                "export_find_my_ui_once",
+                side_effect=[
+                    RuntimeError(check_batteries.NO_JSON_ERROR),
+                    [{"role": "AXButton", "description": "Items"}],
+                    [{"description": "Car Keys\nShared with Family Member"}],
+                ],
+            ),
+        ):
+            items = check_batteries.read_find_my_items(attempts=3, wait_seconds=0)
+
+        self.assertEqual(["Car Keys"], [item["name"] for item in items])
+        self.assertEqual(3, activate.call_count)
 
     def test_export_find_my_ui_does_not_retry_unrelated_errors(self):
         with (
@@ -45,7 +59,7 @@ class BatteryHistoryTest(unittest.TestCase):
             ),
         ):
             with self.assertRaisesRegex(RuntimeError, "Accessibility"):
-                check_batteries.export_find_my_ui(
+                check_batteries.read_find_my_items(
                     attempts=3,
                     wait_seconds=0,
                 )
@@ -354,10 +368,11 @@ class BatteryHistoryTest(unittest.TestCase):
                 patch.object(check_batteries, "DATABASE_PATH", database),
                 patch.object(check_batteries, "REPORT_PATH", report),
                 patch.object(check_batteries, "load_env"),
+                patch.object(check_batteries, "activate_find_my"),
                 patch.object(check_batteries.ewelink_battery, "read_sensors", return_value=[]),
                 patch.object(
                     check_batteries,
-                    "export_find_my_ui",
+                    "export_find_my_ui_once",
                     return_value=[
                         {
                             "description": (
@@ -387,6 +402,7 @@ class BatteryHistoryTest(unittest.TestCase):
                 patch.object(check_batteries, "DATABASE_PATH", database),
                 patch.object(check_batteries, "REPORT_PATH", report),
                 patch.object(check_batteries, "load_env"),
+                patch.object(check_batteries, "activate_find_my"),
                 patch.object(check_batteries.ewelink_battery, "read_sensors", return_value=[]),
                 patch.object(
                     check_batteries,
@@ -395,7 +411,7 @@ class BatteryHistoryTest(unittest.TestCase):
                 ),
                 patch.object(
                     check_batteries,
-                    "export_find_my_ui",
+                    "export_find_my_ui_once",
                     return_value=[
                         {"description": "B2\nShared with Family Member"},
                         {"description": "Battery charge is 5 percent."},
@@ -415,6 +431,7 @@ class BatteryHistoryTest(unittest.TestCase):
                 patch.object(check_batteries, "DATABASE_PATH", database),
                 patch.object(check_batteries, "REPORT_PATH", report),
                 patch.object(check_batteries, "load_env"),
+                patch.object(check_batteries, "activate_find_my"),
                 patch.object(check_batteries.ewelink_battery, "read_sensors", return_value=[]),
                 patch.object(
                     check_batteries,
@@ -423,7 +440,7 @@ class BatteryHistoryTest(unittest.TestCase):
                 ),
                 patch.object(
                     check_batteries,
-                    "export_find_my_ui",
+                    "export_find_my_ui_once",
                     return_value=[
                         {"description": "B2\nShared with Family Member"},
                         {"description": "Battery charge is 5 percent."},
@@ -454,7 +471,8 @@ class BatteryHistoryTest(unittest.TestCase):
                 patch.object(check_batteries, "DATABASE_PATH", Path(directory) / "h.sqlite3"),
                 patch.object(check_batteries, "REPORT_PATH", report),
                 patch.object(check_batteries, "load_env"),
-                patch.object(check_batteries, "export_find_my_ui", return_value=[
+                patch.object(check_batteries, "activate_find_my"),
+                patch.object(check_batteries, "export_find_my_ui_once", return_value=[
                     {"description": "Car Keys\nShared with Family Member"},
                     {"description": "Battery charge is 80 percent."},
                 ]),
@@ -482,7 +500,8 @@ class BatteryHistoryTest(unittest.TestCase):
                 patch.object(check_batteries, "DATABASE_PATH", Path(directory) / "h.sqlite3"),
                 patch.object(check_batteries, "REPORT_PATH", Path(directory) / "report.html"),
                 patch.object(check_batteries, "load_env"),
-                patch.object(check_batteries, "export_find_my_ui", return_value=[
+                patch.object(check_batteries, "activate_find_my"),
+                patch.object(check_batteries, "export_find_my_ui_once", return_value=[
                     {"description": "Car Keys\nShared with Family Member"},
                     {"description": "Battery charge is 80 percent."},
                 ]),
@@ -534,6 +553,64 @@ class BatteryHistoryTest(unittest.TestCase):
             self.assertEqual({"rt": "new"}, json.loads(path.read_text()))
             self.assertEqual(0o600, path.stat().st_mode & 0o777)
             self.assertEqual([path.name], [p.name for p in Path(directory).iterdir()])
+
+    def test_main_records_sensors_when_find_my_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "report.html"
+            with (
+                patch.object(check_batteries, "DATABASE_PATH", Path(directory) / "h.sqlite3"),
+                patch.object(check_batteries, "REPORT_PATH", report),
+                patch.object(check_batteries, "load_env"),
+                patch.object(
+                    check_batteries,
+                    "read_find_my_items",
+                    side_effect=RuntimeError(check_batteries.NO_ITEMS_ERROR),
+                ),
+                patch.object(check_batteries.ewelink_battery, "read_sensors", return_value=[
+                    {"name": "Sunroom door SNZB-04PR2 2", "online": True, "battery_percent": 90},
+                ]),
+                patch.object(check_batteries, "send_telegram") as send,
+            ):
+                result = check_batteries.main()
+                names = [row[0] for row in check_batteries.load_history()]
+            self.assertEqual(["Sunroom door SNZB-04PR2 2"], names)
+            self.assertEqual("failed", result["find_my_status"])
+            self.assertIn(check_batteries.NO_ITEMS_ERROR, send.call_args.args[0])
+            self.assertIn("Find My read failed", report.read_text())
+
+    def test_main_fails_when_every_source_fails(self):
+        with (
+            patch.object(check_batteries, "load_env"),
+            patch.object(check_batteries, "read_find_my_items", side_effect=RuntimeError("a")),
+            patch.object(check_batteries.ewelink_battery, "read_sensors", side_effect=RuntimeError("b")),
+            patch.object(check_batteries, "send_telegram"),
+            patch.object(check_batteries, "record_history") as record,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Find My: RuntimeError: a"):
+                check_batteries.main()
+        record.assert_not_called()
+
+    def test_report_keeps_failed_source_items_as_stale(self):
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "report.html"
+            with (
+                patch.object(check_batteries, "DATABASE_PATH", Path(directory) / "h.sqlite3"),
+                patch.object(check_batteries, "REPORT_PATH", report),
+            ):
+                sensor = {"name": "Family room SNZB-04PR2 1", "battery_percent": 15,
+                          "battery_status": None, "last_seen_status": "online"}
+                keys = {"name": "Car Keys", "battery_percent": 80,
+                        "battery_status": None, "last_seen_status": "Car Keys, Home"}
+                removed = dict(sensor, name="Old door SNZB-04PR2 9")
+                check_batteries.record_history([removed, keys], datetime(2026, 11, 1, 12))
+                check_batteries.record_history([sensor, keys], datetime(2026, 12, 1, 12))
+                check_batteries.record_history([keys], datetime(2026, 12, 2, 12))
+                check_batteries.generate_report({"eWeLink": "RuntimeError: boom"})
+                html = report.read_text()
+            self.assertIn("Family room SNZB-04PR2 1", html)
+            self.assertIn("stale, last read 2026-12-01", html)
+            self.assertIn("eWeLink read failed: RuntimeError: boom", html)
+            self.assertNotIn("Old door SNZB-04PR2 9", html)
 
     def test_notify_publishes_to_telegram(self):
         response = MagicMock()

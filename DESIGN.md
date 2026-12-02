@@ -10,44 +10,55 @@ The same run reads every Sonoff SNZB door sensor on the eWeLink account through 
 device-list API (discovered by product model, so newly added sensors are picked up
 automatically; the bridge is ignored), records their battery percentages in the same
 SQLite history, and includes them in the report. A sensor at or below 20% or offline
-triggers the existing Telegram channel. If the eWeLink read fails, the error is logged,
-a Telegram alert is sent, and the Find My readings are still recorded.
+triggers the existing Telegram channel.
 
-同一次运行会通过 eWeLink 设备列表 API 读取账号下所有 Sonoff SNZB 门传感器（按产品型号自动发现，新增传感器会自动纳入，网桥会被忽略），将其电量百分比存入同一个 SQLite 历史库，并显示在报告中。传感器电量不高于 20% 或离线时，会通过现有 Telegram 渠道提醒。如果读取 eWeLink 失败，会记录错误并发送 Telegram 提醒，Find My 的读数仍会照常记录。
+Find My and eWeLink are read independently. If one source fails, its error (type and
+message) is logged and sent to Telegram, the other source is still recorded, and the
+report shows a red failure line for the failed source. The run fails with exit status 1
+only when both sources fail. The Find My read retries up to three times, waiting longer
+each time, when the exporter finds no window, returns no or invalid JSON, or the list has no items
+yet (a freshly launched Find My can be slow to load its list).
+
+同一次运行会通过 eWeLink 设备列表 API 读取账号下所有 Sonoff SNZB 门传感器（按产品型号自动发现，新增传感器会自动纳入，网桥会被忽略），将其电量百分比存入同一个 SQLite 历史库，并显示在报告中。传感器电量不高于 20% 或离线时，会通过现有 Telegram 渠道提醒。
+
+Find My 和 eWeLink 两个数据源独立读取。任一数据源失败时，其错误（类型和原文）会记录到日志并发送到 Telegram，另一个数据源仍照常记录，报告中会为失败的数据源显示一行红色失败提示。只有两个数据源都失败时，任务才以退出码 1 失败。当导出程序找不到窗口、没有返回 JSON 或 JSON 无效，或列表中还没有物品时（刚启动的 Find My 加载列表可能较慢），Find My 读取最多重试三次，每次等待更久。
 
 ## eWeLink credentials and cost
 
 The eWeLink developer app ID and secret live in `~/.config/kma/ewelink.env` (mode 600),
 shared with the Smart Home Dashboard and Door Latch projects. The one-time OAuth sign-in stores the access and refresh tokens in
 `~/.config/kma/ewelink-oauth.json` with mode 600. The daily job refreshes the token
-before expiry. This gives Battery Check read access to the eWeLink device list;
-no device-control API is used.
+before expiry. Battery Check intends read-only use: it calls only the device-list API
+and never a device-control API. The token's actual permission is set by eWeLink, not by
+this project, and may allow controlling every device on the account, so treat the
+token file as a control credential.
 
-eWeLink 开发者应用 ID 和密钥保存在 `~/.config/kma/ewelink.env`（权限 600），与 Smart Home Dashboard 和 Door Latch 项目共用。一次性 OAuth 登录会将访问令牌和刷新令牌以 600 权限保存在 `~/.config/kma/ewelink-oauth.json`。每日任务会在令牌到期前刷新。Battery Check 因此能够读取 eWeLink 设备列表，但不调用设备控制 API。
+eWeLink 开发者应用 ID 和密钥保存在 `~/.config/kma/ewelink.env`（权限 600），与 Smart Home Dashboard 和 Door Latch 项目共用。一次性 OAuth 登录会将访问令牌和刷新令牌以 600 权限保存在 `~/.config/kma/ewelink-oauth.json`。每日任务会在令牌到期前刷新。Battery Check 的用意是只读：只调用设备列表 API，从不调用设备控制 API。但令牌的实际权限由 eWeLink 这个第三方决定，不由本项目决定，可能允许控制账号下的所有设备，因此应把令牌文件视为具有控制权限的凭据。
 
-Each daily run makes one device-list request for both sensors; token refresh adds an
+Each daily run makes one device-list request for all sensors; token refresh adds an
 occasional request. Time grows with the number of returned devices, and SQLite keeps
 one reading per sensor per day. At roughly 30 list requests per month, the expected
 incremental charge is $0 under the eWeLink developer free allowance of 50,000 calls
 per month; there is no new scheduler or AWS resource.
 
-每天运行时会用一次设备列表请求读取两个传感器；偶尔刷新令牌会增加一次请求。耗时随返回的设备数量增长，SQLite 为每个传感器每天保留一条读数。每月约 30 次列表请求，处于 eWeLink 开发者每月 50,000 次的免费额度内，预计新增费用为 0 美元；不会新增调度器或 AWS 资源。
+每天运行时会用一次设备列表请求读取所有传感器；偶尔刷新令牌会增加一次请求。耗时随返回的设备数量增长，SQLite 为每个传感器每天保留一条读数。每月约 30 次列表请求，处于 eWeLink 开发者每月 50,000 次的免费额度内，预计新增费用为 0 美元；不会新增调度器或 AWS 资源。
 
 ## Report contents
 
-`battery_report.html` opens with a "Low Battery Now" table (items whose latest reading is at or below the threshold or says low battery; `spare` and `lost` items are left out), followed by the daily trend chart, the latest readings and the observations. Only items that were in the newest check appear anywhere in the report: an item that has left the Find My list drops out of the report from the next check on, while its history stays in the database. The smart-home dashboard embeds this file.
+`battery_report.html` opens with a "Low Battery Now" table (items whose latest reading is at or below the threshold or says low battery; `spare` and `lost` items are left out), followed by the daily trend chart, the latest readings and the observations. Only items that were in the newest check appear anywhere in the report: an item that has left its source drops out of the report from the next check on, while its history stays in the database. The exception is a source that failed in the newest check: the items from that source's latest successful read stay in the report with their last reading, marked "stale, last read <date>", under a red failure line naming the source and error. The smart-home dashboard embeds this file.
 
-`battery_report.html` 以"当前低电量"表开头（最新读数不高于阈值或提示低电量的物品；`spare` 和 `lost` 状态的物品不列入），随后是每日趋势图、最新读数和观察记录。只有出现在最新一次检查中的物品才会出现在报告里：已经从 Find My 列表中移除的物品，从下一次检查起就不再出现在报告中，其历史仍保留在数据库里。smart-home dashboard 会嵌入这个文件。
+`battery_report.html` 以"当前低电量"表开头（最新读数不高于阈值或提示低电量的物品；`spare` 和 `lost` 状态的物品不列入），随后是每日趋势图、最新读数和观察记录。只有出现在最新一次检查中的物品才会出现在报告里：已经从数据源中移除的物品，从下一次检查起就不再出现在报告中，其历史仍保留在数据库里。例外是在最新一次检查中读取失败的数据源：该数据源最近一次成功读取中出现的物品仍保留在报告中并显示最后一次读数，标注为"stale, last read <日期>"，上方有一行红色失败提示，写明数据源和错误。smart-home dashboard 会嵌入这个文件。
 
 ## Microlog telemetry
 
 Each run sends one sanitized outcome event directly to the Microlog REST API through
 `microlog_client.py`. Successful events contain only duration, item count, low-item count,
-report status, and alert status. Failed events contain only duration and exception class.
+report status, alert status, and per-source status (`find_my_status`, `sensor_status`); the
+event is WARNING when an alert or either source failed. Failed events contain only duration and exception class.
 Item names, locations, exact battery levels, Find My text, exception messages, and report
 contents never leave the machine.
 
-每次运行都会通过 `microlog_client.py` 直接向 Microlog REST API 发送一条脱敏后的结果事件。成功事件只包含耗时、物品数量、低电量物品数量、报告状态和提醒状态；失败事件只包含耗时和异常类型。物品名称、位置、具体电量、Find My 原始文本、异常原文和报告内容绝不离开本机。
+每次运行都会通过 `microlog_client.py` 直接向 Microlog REST API 发送一条脱敏后的结果事件。成功事件只包含耗时、物品数量、低电量物品数量、报告状态、提醒状态和各数据源状态（`find_my_status`、`sensor_status`），提醒或任一数据源失败时事件级别为 WARNING；失败事件只包含耗时和异常类型。物品名称、位置、具体电量、Find My 原始文本、异常原文和报告内容绝不离开本机。
 
 The client performs one synchronous `POST /logs/write` with a five-second timeout and no
 retry. A telemetry failure is printed locally and never changes the battery job result. A

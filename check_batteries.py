@@ -26,6 +26,10 @@ DATABASE_PATH = PROJECT_DIR / "battery_history.sqlite3"
 REPORT_PATH = PROJECT_DIR / "battery_report.html"
 THRESHOLD = 20
 NO_WINDOW_ERROR = "Find My has no accessible window"
+NO_JSON_ERROR = "Find My exporter produced no JSON"
+NO_ITEMS_ERROR = "No Find My Items were found"
+FIND_MY_SOURCE = "Find My"
+SENSOR_SOURCE = "eWeLink"
 STATUS_PATH = PROJECT_DIR / "item_status.json"
 # "spare" = fine to run out of power until needed; "lost" = can't be found.
 # Both are still tracked/reported but never alerted on.
@@ -59,17 +63,23 @@ def activate_find_my(wait_seconds=3.0):
     time.sleep(wait_seconds)
 
 
-def export_find_my_ui(attempts=3, wait_seconds=3.0):
-    last_error = None
+RETRYABLE_EXPORT_ERRORS = (NO_WINDOW_ERROR, NO_JSON_ERROR, NO_ITEMS_ERROR)
+
+
+def read_find_my_items(attempts=3, wait_seconds=3.0):
     for attempt in range(attempts):
-        activate_find_my(wait_seconds)
+        activate_find_my(wait_seconds * (attempt + 1))
         try:
-            return export_find_my_ui_once()
-        except RuntimeError as error:
-            last_error = error
-            if NO_WINDOW_ERROR not in str(error) or attempt == attempts - 1:
+            items = parse_items(export_find_my_ui_once())
+            if not items:
+                raise RuntimeError(NO_ITEMS_ERROR)
+            return items
+        except (RuntimeError, json.JSONDecodeError) as error:
+            retryable = isinstance(error, json.JSONDecodeError) or any(
+                text in str(error) for text in RETRYABLE_EXPORT_ERRORS
+            )
+            if not retryable or attempt == attempts - 1:
                 raise
-    raise last_error
 
 
 def export_find_my_ui_once():
@@ -93,7 +103,7 @@ def export_find_my_ui_once():
             raise RuntimeError(error or "Find My exporter failed")
         output = stdout_path.read_text(encoding="utf-8").strip()
         if not output:
-            raise RuntimeError("Find My exporter produced no JSON")
+            raise RuntimeError(NO_JSON_ERROR)
         return json.loads(output)
 
 
@@ -534,18 +544,32 @@ def combined_chart_svg(grouped):
     """
 
 
-def generate_report():
+def item_source(item_name):
+    return SENSOR_SOURCE if ewelink_battery.is_sensor_name(item_name) else FIND_MY_SOURCE
+
+
+def generate_report(failures=None):
+    failures = failures or {}
     grouped = {}
     history = load_history()
     for row in history:
         grouped.setdefault(row[0], []).append(row)
     grouped = consolidate_by_prefix(grouped)
-    # An item that was not in the newest check is gone from Find My, so drop it from the report.
+    # An item missing from the newest check is gone from its source, so drop it, unless
+    # that source failed today: then keep its last reading and mark it stale.
     newest_date = max((row[1] for row in history), default=None)
+    source_newest = {}
+    for name, readings in grouped.items():
+        source = item_source(name)
+        source_newest[source] = max(source_newest.get(source, ""), readings[-1][1])
     grouped = {
         name: readings
         for name, readings in grouped.items()
         if readings[-1][1] == newest_date
+        or (
+            item_source(name) in failures
+            and readings[-1][1] == source_newest[item_source(name)]
+        )
     }
 
     statuses = load_item_status()
@@ -559,6 +583,8 @@ def generate_report():
             else latest[3] or "not reported"
         )
         last_seen = latest[4] or "not reported"
+        if latest[1] != newest_date:
+            last_seen = f"stale, last read {latest[1]} ({item_source(item_name)} read failed)"
         item_status = statuses.get(item_name, "normal")
         status_class = (
             "unknown"
@@ -605,6 +631,10 @@ def generate_report():
         if low_rows
         else "<p>No low batteries.</p>"
     )
+    failure_lines = "".join(
+        f'<p class="failure">{escape(source)} read failed: {escape(message)}</p>'
+        for source, message in failures.items()
+    )
     generated = datetime.now().astimezone().strftime("%Y-%m-%d %I:%M %p %Z")
     REPORT_PATH.write_text(
         f"""<!doctype html>
@@ -621,6 +651,7 @@ section {{ border: 1px solid #ddd; border-radius: 12px; margin: 18px 0;
   padding: 20px; }}
 h2 {{ margin: 0; }}
 .low {{ color: #c00; }}
+.failure {{ color: #c00; font-weight: 600; }}
 .unknown {{ color: #666; }}
 .status-spare {{ color: #666; font-weight: 600; }}
 .status-lost {{ color: #666; font-weight: 600; }}
@@ -662,6 +693,7 @@ tr.item-hover.highlight {{ background: #fff4cc; }}
 <header>
   <h1>Battery Check History</h1>
   <p>Generated {escape(generated)}. Low threshold: {THRESHOLD}%.</p>
+  {failure_lines}
 </header>
 <section>
   <h2>Low Battery Now</h2>
@@ -796,28 +828,38 @@ def sensor_items(readings):
     ]
 
 
+def error_text(error):
+    return f"{type(error).__name__}: {error}"[:300]
+
+
+def read_source(source, read, failures):
+    try:
+        return read()
+    except Exception as error:
+        failures[source] = error_text(error)
+        print(f"Warning: {source} read failed: {failures[source]}", file=sys.stderr)
+        try:
+            send_telegram(f"Battery Check {source} read failed\n{failures[source]}")
+        except Exception as alert_error:
+            print(f"Warning: {source} failure alert failed: {alert_error}", file=sys.stderr)
+        return []
+
+
 def main():
     load_env(Path.home() / ".config/kma/telegram.env")
     load_env(Path.home() / ".config/kma/microlog.env")
     load_env(PROJECT_DIR / ".env", override=True)
-    find_my_items = parse_items(export_find_my_ui())
-    if not find_my_items:
-        raise RuntimeError("No Find My Items were found")
-    sensor_status = "ok"
-    try:
-        sensors = sensor_items(ewelink_battery.read_sensors())
-    except Exception as error:
-        print(f"Warning: eWeLink sensors unavailable: {error}", file=sys.stderr)
-        sensors = []
-        sensor_status = "failed"
-        try:
-            send_telegram(f"Battery Check sensor read failed: {type(error).__name__}")
-        except Exception as alert_error:
-            print(f"Warning: sensor failure alert failed: {alert_error}", file=sys.stderr)
+    failures = {}
+    find_my_items = read_source(FIND_MY_SOURCE, read_find_my_items, failures)
+    sensors = read_source(
+        SENSOR_SOURCE, lambda: sensor_items(ewelink_battery.read_sensors()), failures
+    )
+    if len(failures) == 2:
+        raise RuntimeError("; ".join(f"{s}: {m}" for s, m in failures.items()))
     items = find_my_items + sensors
 
     record_history(items)
-    generate_report()
+    generate_report(failures)
 
     statuses = load_item_status()
     low_items = []
@@ -865,7 +907,8 @@ def main():
         "item_count": len(items),
         "low_count": len(low_items),
         "report_status": "ok",
-        "sensor_status": sensor_status,
+        "find_my_status": "failed" if FIND_MY_SOURCE in failures else "ok",
+        "sensor_status": "failed" if SENSOR_SOURCE in failures else "ok",
     }
 
 
@@ -875,7 +918,7 @@ def run():
         summary = main()
     except Exception as error:
         try:
-            send_telegram(f"Battery Check failed: {type(error).__name__}")
+            send_telegram(f"Battery Check failed\n{error_text(error)}")
         except Exception as alert_error:
             print(f"Warning: failure alert failed: {alert_error}", file=sys.stderr)
         microlog_client.emit_event(
@@ -891,7 +934,10 @@ def run():
 
     microlog_client.emit_event(
         "find-my-battery",
-        "WARNING" if summary["alert_status"] == "failed" else "INFO",
+        "WARNING"
+        if summary["alert_status"] == "failed"
+        or "failed" in (summary["find_my_status"], summary["sensor_status"])
+        else "INFO",
         "battery_check_completed",
         {
             "duration_ms": int((time.monotonic() - started) * 1000),
