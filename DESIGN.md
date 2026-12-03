@@ -23,6 +23,18 @@ yet (a freshly launched Find My can be slow to load its list).
 
 Find My 和 eWeLink 两个数据源独立读取。任一数据源失败时，其错误（类型和原文）会记录到日志并发送到 Telegram，另一个数据源仍照常记录，报告中会为失败的数据源显示一行红色失败提示。只有两个数据源都失败时，任务才以退出码 1 失败；失败前仍会先记录两个失败并重新生成报告。当导出程序找不到窗口、没有返回 JSON 或 JSON 无效，或列表中还没有物品时（刚启动的 Find My 加载列表可能较慢），Find My 读取最多重试三次，每次等待更久。
 
+## Reading the Find My window
+
+The exporter opens Find My and presses the Items tab itself, so a window left on People or
+Devices still works. The exported elements list the map and any open item detail card
+(which shows the item's street address) before the People/Devices/Items tabs, and the item
+list after them. The parser therefore reads only the rows after the Items tab; a detail
+card left open cannot add a fake item. If the Items tab is missing from the export, the
+Find My read fails with an error instead of guessing; this is not retried, since it means
+the window layout changed. The tab is matched with the same rule the exporter uses to press it.
+
+导出程序会自己打开 Find My 并点击 Items 标签，所以即使窗口停在 People 或 Devices 页面也能正常工作。导出的元素先列出地图和任何打开着的物品详情卡片（其中包含物品的街道地址），然后是 People/Devices/Items 标签，最后才是物品列表。因此解析器只读取 Items 标签之后的行，打开着的详情卡片不会再产生假物品。如果导出中找不到 Items 标签，Find My 读取会报错，而不是猜测；这种错误不会重试，因为它意味着窗口布局变了。识别 Items 标签所用的规则与导出程序点击它时的规则相同。
+
 ## eWeLink credentials and cost
 
 The eWeLink developer app ID and secret live in `~/.config/kma/ewelink.env` (mode 600),

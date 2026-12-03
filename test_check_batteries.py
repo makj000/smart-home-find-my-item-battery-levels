@@ -10,6 +10,8 @@ from unittest.mock import MagicMock, patch
 
 import check_batteries
 
+ITEMS_TAB = {"role": "AXRadioButton", "title": "Items"}
+
 
 class BatteryHistoryTest(unittest.TestCase):
     def test_export_find_my_ui_retries_missing_window(self):
@@ -20,7 +22,7 @@ class BatteryHistoryTest(unittest.TestCase):
                 "export_find_my_ui_once",
                 side_effect=[
                     RuntimeError("Error: Find My has no accessible window."),
-                    [{"description": "Car Keys\nShared with Family Member"}],
+                    [ITEMS_TAB, {"description": "Car Keys\nShared with Family Member"}],
                 ],
             ),
         ):
@@ -40,8 +42,8 @@ class BatteryHistoryTest(unittest.TestCase):
                 "export_find_my_ui_once",
                 side_effect=[
                     RuntimeError(check_batteries.NO_JSON_ERROR),
-                    [{"role": "AXButton", "description": "Items"}],
-                    [{"description": "Car Keys\nShared with Family Member"}],
+                    [ITEMS_TAB],
+                    [ITEMS_TAB, {"description": "Car Keys\nShared with Family Member"}],
                 ],
             ),
         ):
@@ -69,6 +71,7 @@ class BatteryHistoryTest(unittest.TestCase):
 
     def test_parse_items(self):
         records = [
+            ITEMS_TAB,
             {
                 "description": (
                     "Car Keys, Home, 2 days ago\nShared with Family Member"
@@ -102,6 +105,7 @@ class BatteryHistoryTest(unittest.TestCase):
 
     def test_parse_items_unshared_item(self):
         records = [
+            ITEMS_TAB,
             {
                 "description": "B6 - backpack, Home , Yesterday",
                 "role": "AXStaticText",
@@ -120,6 +124,25 @@ class BatteryHistoryTest(unittest.TestCase):
             ],
             check_batteries.parse_items(records),
         )
+
+    def test_parse_items_ignores_open_detail_card_before_items_tab(self):
+        records = [
+            {"role": "AXStaticText", "description": "123 Example St, Springfield, CA  94000"},
+            {"role": "AXStaticText", "description": "B2 passport bag"},
+            {"role": "AXRadioButton", "title": "People"},
+            ITEMS_TAB,
+            {"role": "AXStaticText", "description": "B2 passport bag, Home , Now, 0 mi"},
+        ]
+        self.assertEqual(
+            ["B2 passport bag"],
+            [item["name"] for item in check_batteries.parse_items(records)],
+        )
+
+    def test_parse_items_without_items_tab_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "no Items tab"):
+            check_batteries.parse_items(
+                [{"role": "AXStaticText", "description": "Car Keys, Home"}]
+            )
 
     def test_report_shows_spare_and_lost_status(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -374,7 +397,7 @@ class BatteryHistoryTest(unittest.TestCase):
                 patch.object(
                     check_batteries,
                     "export_find_my_ui_once",
-                    return_value=[
+                    return_value=[ITEMS_TAB,
                         {
                             "description": (
                                 "Car Keys\nShared with Family Member"
@@ -413,7 +436,7 @@ class BatteryHistoryTest(unittest.TestCase):
                 patch.object(
                     check_batteries,
                     "export_find_my_ui_once",
-                    return_value=[
+                    return_value=[ITEMS_TAB,
                         {"description": "B2\nShared with Family Member"},
                         {"description": "Battery charge is 5 percent."},
                     ],
@@ -442,7 +465,7 @@ class BatteryHistoryTest(unittest.TestCase):
                 patch.object(
                     check_batteries,
                     "export_find_my_ui_once",
-                    return_value=[
+                    return_value=[ITEMS_TAB,
                         {"description": "B2\nShared with Family Member"},
                         {"description": "Battery charge is 5 percent."},
                     ],
@@ -473,7 +496,7 @@ class BatteryHistoryTest(unittest.TestCase):
                 patch.object(check_batteries, "REPORT_PATH", report),
                 patch.object(check_batteries, "load_env"),
                 patch.object(check_batteries, "activate_find_my"),
-                patch.object(check_batteries, "export_find_my_ui_once", return_value=[
+                patch.object(check_batteries, "export_find_my_ui_once", return_value=[ITEMS_TAB,
                     {"description": "Car Keys\nShared with Family Member"},
                     {"description": "Battery charge is 80 percent."},
                 ]),
@@ -502,7 +525,7 @@ class BatteryHistoryTest(unittest.TestCase):
                 patch.object(check_batteries, "REPORT_PATH", Path(directory) / "report.html"),
                 patch.object(check_batteries, "load_env"),
                 patch.object(check_batteries, "activate_find_my"),
-                patch.object(check_batteries, "export_find_my_ui_once", return_value=[
+                patch.object(check_batteries, "export_find_my_ui_once", return_value=[ITEMS_TAB,
                     {"description": "Car Keys\nShared with Family Member"},
                     {"description": "Battery charge is 80 percent."},
                 ]),

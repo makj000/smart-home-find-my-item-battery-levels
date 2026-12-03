@@ -28,6 +28,7 @@ THRESHOLD = 20
 NO_WINDOW_ERROR = "Find My has no accessible window"
 NO_JSON_ERROR = "Find My exporter produced no JSON"
 NO_ITEMS_ERROR = "No Find My Items were found"
+NO_ITEMS_TAB_ERROR = "Find My export has no Items tab before the item list"
 FIND_MY_SOURCE = "Find My"
 SENSOR_SOURCE = "eWeLink"
 STATUS_PATH = PROJECT_DIR / "item_status.json"
@@ -107,10 +108,23 @@ def export_find_my_ui_once():
         return json.loads(output)
 
 
+def is_items_tab(record):
+    # Same rule as find_my_exporter.swift, so this finds the element the exporter pressed.
+    text = ", ".join(
+        record[key] for key in ("title", "value", "description") if record.get(key)
+    ).lower()
+    return text == "items" or text.startswith("items,")
+
+
 def parse_items(records):
+    # The window lists the map and any open item detail card (with its address) before
+    # the People/Devices/Items tabs; only the rows after the Items tab are the item list.
+    tab_index = next((i for i, record in enumerate(records) if is_items_tab(record)), None)
+    if tab_index is None:
+        raise RuntimeError(NO_ITEMS_TAB_ERROR)
     items = []
     current_item = None
-    for record in records:
+    for record in records[tab_index + 1:]:
         texts = [
             value
             for key in ("description", "value", "title")

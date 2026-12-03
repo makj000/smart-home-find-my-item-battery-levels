@@ -4,3 +4,5 @@
 
 - [2026-11-19 — Microlog telemetry integration](worklog/2026-11-19-microlog-telemetry.md)<br>
   [2026-11-19 — Microlog 遥测接入](worklog/2026-11-19-microlog-telemetry.md)
+- [2026-11-30 to 2026-12-02 — eWeLink sensors, source isolation, Items-tab parsing](worklog/2026-12-02-ewelink-and-reliability.md)<br>
+  [2026-11-30 至 2026-12-02 — eWeLink 传感器、数据源隔离、Items 标签解析](worklog/2026-12-02-ewelink-and-reliability.md)
