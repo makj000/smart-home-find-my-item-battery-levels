@@ -5,7 +5,7 @@ __pycache__/
 battery_history.sqlite3
 battery_report.html
 logs/
-local.find-my-battery.plist
+local.battery-level.plist
 ntfy_url.txt
 .env
 item_status.json
