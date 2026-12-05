@@ -8,3 +8,5 @@
   [2026-11-30 至 2026-12-02 — eWeLink 传感器、数据源隔离、Items 标签解析](worklog/2026-12-02-ewelink-and-reliability.md)
 - [2026-12-04 — Rename find-my to battery-level](worklog/2026-12-04-rename-to-battery-level.md)<br>
   [2026-12-04 — 改名为 battery-level](worklog/2026-12-04-rename-to-battery-level.md)
+- [2026-12-05 — Move under life/housework](worklog/2026-12-05-move-to-housework.md)<br>
+  [2026-12-05 — 移入 life/housework](worklog/2026-12-05-move-to-housework.md)
