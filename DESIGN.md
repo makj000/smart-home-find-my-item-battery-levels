@@ -1,10 +1,10 @@
 # Battery Check Design
 
-The daily launchd job `local.battery-level` (installed by `install-launch-agent.sh` from the project folder `~/dev/life/battery-level`, which also removes the older labels `local.find-my-battery` and `com.kma.find-my-battery`) runs `run.sh`, which executes `check_batteries.py`. The stable,
+The daily launchd job `local.battery-level` (installed by `install-launch-agent.sh` from the project folder `~/dev/life/housework/battery-level`, which also removes the older labels `local.find-my-battery` and `com.kma.find-my-battery`) runs `run.sh`, which executes `check_batteries.py`. The stable,
 permission-bearing app exports Find My accessibility data; Python parses it, records one
 reading per item per day, regenerates the report, and sends low-battery notifications.
 
-每日 launchd 任务 `local.battery-level`（由 `install-launch-agent.sh` 从项目文件夹 `~/dev/life/battery-level` 安装，同时会移除旧的 `local.find-my-battery` 和 `com.kma.find-my-battery`）运行 `run.sh`，由它执行 `check_batteries.py`。具有稳定权限的应用导出 Find My 辅助功能数据；Python 负责解析、每天为每个物品记录一条读数、重新生成报告，并发送低电量通知。
+每日 launchd 任务 `local.battery-level`（由 `install-launch-agent.sh` 从项目文件夹 `~/dev/life/housework/battery-level` 安装，同时会移除旧的 `local.find-my-battery` 和 `com.kma.find-my-battery`）运行 `run.sh`，由它执行 `check_batteries.py`。具有稳定权限的应用导出 Find My 辅助功能数据；Python 负责解析、每天为每个物品记录一条读数、重新生成报告，并发送低电量通知。
 
 The same run reads every Sonoff SNZB door sensor on the eWeLink account through its
 device-list API (discovered by product model, so newly added sensors are picked up
