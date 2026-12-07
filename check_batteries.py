@@ -56,7 +56,13 @@ def load_item_status(path=None):
     return statuses
 
 
-def activate_find_my(wait_seconds=3.0):
+def activate_find_my(wait_seconds=3.0, restart=False):
+    if restart:
+        subprocess.run(
+            ["/usr/bin/osascript", "-e", 'tell application "Find My" to quit'],
+            check=False,
+        )
+        time.sleep(3.0)
     subprocess.run(
         ["/usr/bin/open", "-g", str(FIND_MY_APP_PATH)],
         check=False,
@@ -68,8 +74,9 @@ RETRYABLE_EXPORT_ERRORS = (NO_WINDOW_ERROR, NO_JSON_ERROR, NO_ITEMS_ERROR)
 
 
 def read_find_my_items(attempts=3, wait_seconds=3.0):
+    restart = False
     for attempt in range(attempts):
-        activate_find_my(wait_seconds * (attempt + 1))
+        activate_find_my(wait_seconds * (attempt + 1), restart=restart)
         try:
             items = parse_items(export_find_my_ui_once())
             if not items:
@@ -81,6 +88,9 @@ def read_find_my_items(attempts=3, wait_seconds=3.0):
             )
             if not retryable or attempt == attempts - 1:
                 raise
+            # The exporter crashes (no output) when Find My exposes a runaway
+            # accessibility tree; a fresh Find My process fixes it.
+            restart = NO_JSON_ERROR in str(error)
 
 
 def export_find_my_ui_once():

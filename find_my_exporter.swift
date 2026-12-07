@@ -35,12 +35,10 @@ guard AXIsProcessTrustedWithOptions(
     exit(1)
 }
 
-let previousApp = NSWorkspace.shared.frontmostApplication
-
 do {
     let appURL = URL(fileURLWithPath: "/System/Applications/FindMy.app")
     let configuration = NSWorkspace.OpenConfiguration()
-    configuration.activates = true
+    configuration.activates = false
     let runningApplication = try waitForApplication {
         try await NSWorkspace.shared.openApplication(
             at: appURL,
@@ -68,10 +66,6 @@ do {
             description: stringAttribute(element, kAXDescriptionAttribute as String)
         )
     }
-    if let previousApp, previousApp.processIdentifier != runningApplication.processIdentifier {
-        previousApp.activate()
-    }
-
     let data = try JSONEncoder().encode(records)
     FileHandle.standardOutput.write(data)
     FileHandle.standardOutput.write(Data("\n".utf8))

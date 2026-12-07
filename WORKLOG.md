@@ -10,3 +10,5 @@
   [2026-12-04 — 改名为 battery-level](worklog/2026-12-04-rename-to-battery-level.md)
 - [2026-12-05 — Move under life/housework](worklog/2026-12-05-move-to-housework.md)<br>
   [2026-12-05 — 移入 life/housework](worklog/2026-12-05-move-to-housework.md)
+- [2026-12-06 — Exporter crash and focus](worklog/2026-12-06-exporter-crash-and-focus.md)<br>
+  [2026-12-06 — 导出程序崩溃与抢焦点](worklog/2026-12-06-exporter-crash-and-focus.md)

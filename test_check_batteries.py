@@ -52,6 +52,25 @@ class BatteryHistoryTest(unittest.TestCase):
         self.assertEqual(["Car Keys"], [item["name"] for item in items])
         self.assertEqual(3, activate.call_count)
 
+    def test_read_find_my_items_restarts_find_my_after_exporter_crash(self):
+        with (
+            patch.object(check_batteries, "activate_find_my") as activate,
+            patch.object(
+                check_batteries,
+                "export_find_my_ui_once",
+                side_effect=[
+                    RuntimeError(check_batteries.NO_JSON_ERROR),
+                    [ITEMS_TAB, {"description": "Car Keys\nShared with Family Member"}],
+                ],
+            ),
+        ):
+            check_batteries.read_find_my_items(attempts=2, wait_seconds=0)
+
+        self.assertEqual(
+            [False, True],
+            [call.kwargs["restart"] for call in activate.call_args_list],
+        )
+
     def test_export_find_my_ui_does_not_retry_unrelated_errors(self):
         with (
             patch.object(check_batteries, "activate_find_my") as activate,

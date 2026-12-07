@@ -17,15 +17,15 @@ message) is logged and sent to Telegram, the other source is still recorded, and
 report shows a red failure line for the failed source. The run fails with exit status 1
 only when both sources fail; both failures are still recorded and the report regenerated first. The Find My read retries up to three times, waiting longer
 each time, when the exporter finds no window, returns no or invalid JSON, or the list has no items
-yet (a freshly launched Find My can be slow to load its list).
+yet (a freshly launched Find My can be slow to load its list). When the exporter produces no output at all, it has crashed (stack overflow on a runaway Find My accessibility tree, seen 2026-12-04 and 2026-12-06), so the next attempt quits and relaunches Find My first.
 
 同一次运行会通过 eWeLink 设备列表 API 读取账号下所有 Sonoff SNZB 门传感器（按产品型号自动发现，新增传感器会自动纳入，网桥会被忽略），将其电量百分比存入同一个 SQLite 历史库，并显示在报告中。传感器电量不高于 20% 或离线时，会通过现有 Telegram 渠道提醒。
 
-Find My 和 eWeLink 两个数据源独立读取。任一数据源失败时，其错误（类型和原文）会记录到日志并发送到 Telegram，另一个数据源仍照常记录，报告中会为失败的数据源显示一行红色失败提示。只有两个数据源都失败时，任务才以退出码 1 失败；失败前仍会先记录两个失败并重新生成报告。当导出程序找不到窗口、没有返回 JSON 或 JSON 无效，或列表中还没有物品时（刚启动的 Find My 加载列表可能较慢），Find My 读取最多重试三次，每次等待更久。
+Find My 和 eWeLink 两个数据源独立读取。任一数据源失败时，其错误（类型和原文）会记录到日志并发送到 Telegram，另一个数据源仍照常记录，报告中会为失败的数据源显示一行红色失败提示。只有两个数据源都失败时，任务才以退出码 1 失败；失败前仍会先记录两个失败并重新生成报告。当导出程序找不到窗口、没有返回 JSON 或 JSON 无效，或列表中还没有物品时（刚启动的 Find My 加载列表可能较慢），Find My 读取最多重试三次，每次等待更久。如果导出程序完全没有输出，说明它崩溃了（Find My 辅助功能树失控导致栈溢出，2026-12-04 和 2026-12-06 出现过），下一次尝试会先退出并重新打开 Find My。
 
 ## Reading the Find My window
 
-The exporter opens Find My and presses the Items tab itself, so a window left on People or
+The exporter opens Find My without activating it (and Python launches it with `open -g`), so the run never takes keyboard focus from the user's current app. It presses the Items tab itself, so a window left on People or
 Devices still works. The exported elements list the map and any open item detail card
 (which shows the item's street address) before the People/Devices/Items tabs, and the item
 list after them. The parser therefore reads only the rows after the Items tab; a detail
@@ -33,7 +33,7 @@ card left open cannot add a fake item. If the Items tab is missing from the expo
 Find My read fails with an error instead of guessing; this is not retried, since it means
 the window layout changed. The tab is matched with the same rule the exporter uses to press it.
 
-导出程序会自己打开 Find My 并点击 Items 标签，所以即使窗口停在 People 或 Devices 页面也能正常工作。导出的元素先列出地图和任何打开着的物品详情卡片（其中包含物品的街道地址），然后是 People/Devices/Items 标签，最后才是物品列表。因此解析器只读取 Items 标签之后的行，打开着的详情卡片不会再产生假物品。如果导出中找不到 Items 标签，Find My 读取会报错，而不是猜测；这种错误不会重试，因为它意味着窗口布局变了。识别 Items 标签所用的规则与导出程序点击它时的规则相同。
+导出程序打开 Find My 时不会激活它（Python 也用 `open -g` 启动），所以运行时不会抢走用户当前应用的键盘焦点。它会自己点击 Items 标签，所以即使窗口停在 People 或 Devices 页面也能正常工作。导出的元素先列出地图和任何打开着的物品详情卡片（其中包含物品的街道地址），然后是 People/Devices/Items 标签，最后才是物品列表。因此解析器只读取 Items 标签之后的行，打开着的详情卡片不会再产生假物品。如果导出中找不到 Items 标签，Find My 读取会报错，而不是猜测；这种错误不会重试，因为它意味着窗口布局变了。识别 Items 标签所用的规则与导出程序点击它时的规则相同。
 
 ## eWeLink credentials and cost
 
